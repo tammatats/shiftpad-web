@@ -122,6 +122,32 @@ test("iPhone keyboard offset does not accumulate during scroll or dismissal", as
   expect((await scrollAndMeasure(page, 500)).every(sample => sample.y === 0)).toBe(true);
 });
 
+test("iPhone toolbar uses only the keyboard offset Safari has not already applied", async ({ page }) => {
+  const editor = page.locator("#notepad-editor");
+  const toolbar = page.locator(".mobile-editor-toolbar");
+  const bottom = () => toolbar.evaluate(el => Math.round(el.getBoundingClientRect().bottom));
+  const restingBottom = await bottom();
+  const restingInset = await page.evaluate(() => innerHeight) - restingBottom;
+  await editor.locator(":scope > div").first().tap();
+  await page.evaluate(() => {
+    window.testViewport.height = 470;
+    // Model Safari moving the fixed container during its keyboard animation.
+    document.querySelector("#mobile-tag-root").style.bottom = "100px";
+    visualViewport.dispatchEvent(new Event("resize"));
+  });
+  await expect.poll(bottom).toBe(470 - restingInset);
+  await page.evaluate(() => {
+    document.querySelector("#mobile-tag-root").style.bottom = `${innerHeight - 470 + 42}px`;
+  });
+  await expect.poll(bottom).toBe(470 - restingInset);
+  await editor.evaluate(el => {
+    el.blur();
+    document.querySelector("#mobile-tag-root").style.bottom = "";
+    // The keyboard has gone, but the last visual viewport reading is stale.
+  });
+  await expect.poll(bottom).toBe(restingBottom);
+});
+
 test("standalone iPhone keeps the toolbar above an unreported input accessory", async ({ page }, info) => {
   const editor = page.locator("#notepad-editor");
   const toggle = page.locator("[data-mobile-tag-toggle]");

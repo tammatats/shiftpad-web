@@ -46,6 +46,63 @@ for (const [name, profile, keyboardTop] of profiles) test.describe(name, () => {
       return { line: line.dataset.lineId, prefix: range.toString().replace(/[\u200b\ufeff]/g, '').replace(/\u00a0/g, ' ') };
     });
   }
+  test('a tapped line stays above the toolbar as the keyboard opens in stages', async ({ page }, info) => {
+    const editor = page.locator('#notepad-editor');
+    await editor.evaluate(el => {
+      document.querySelector('#keyboard').hidden = true;
+      window.keyboardTop = innerHeight;
+      visualViewport.dispatchEvent(new Event('resize'));
+      el.innerHTML = Array.from({ length: 45 }, (_, i) => `<div>Sample editing line ${i}</div>`).join('');
+      el.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    });
+    const target = editor.locator(':scope > div').nth(24);
+    await target.evaluate(el => scrollBy(0, el.getBoundingClientRect().top - innerHeight + 160));
+    await target.tap({ position: { x: 65, y: 9 } });
+    const initialCaret = await caret(page);
+    for (const height of [keyboardTop + 110, keyboardTop]) {
+      await page.evaluate(height => {
+        window.keyboardTop = height;
+        const keyboard = document.querySelector('#keyboard');
+        keyboard.style.top = `${height}px`;
+        keyboard.hidden = false;
+        visualViewport.dispatchEvent(new Event('resize'));
+      }, height);
+      await expect.poll(() => target.evaluate(el => {
+        const toolbar = document.querySelector('.mobile-editor-toolbar').getBoundingClientRect();
+        return el.getBoundingClientRect().bottom <= toolbar.top - 6;
+      })).toBe(true);
+      expect(await caret(page)).toEqual(initialCaret);
+    }
+    await page.screenshot({ path: info.outputPath('tapped-line-keyboard.png'), scale: 'css' });
+  });
+  test('Rename bed keeps the field and Save above the keyboard', async ({ page }, info) => {
+    await page.evaluate(() => {
+      document.querySelector('#keyboard').hidden = true;
+      window.keyboardTop = innerHeight;
+      visualViewport.dispatchEvent(new Event('resize'));
+      const editor = document.querySelector('#notepad-editor');
+      editor.innerHTML = '<div><span class="tag-token tag-bed" data-tag="bed" data-token-id="sample-bed" contenteditable="false">Bed 1</span></div>';
+      editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      openBedActionSheet(editor.querySelector('[data-tag="bed"]'));
+    });
+    await page.locator('[data-bed-action="rename"]').tap();
+    await page.evaluate(height => {
+      // The final keyboard frame can arrive without another resize event.
+      window.keyboardTop = height;
+      document.querySelector('#keyboard').hidden = false;
+    }, keyboardTop);
+    const field = page.locator('[data-bed-name-input]');
+    await expect(field).toBeFocused();
+    const save = page.getByRole('button', { name: 'Save', exact: true });
+    await expect.poll(async () => {
+      const box = await save.boundingBox();
+      return box && box.y + box.height <= keyboardTop;
+    }).toBe(true);
+    await field.fill('2');
+    await page.screenshot({ path: info.outputPath('rename-keyboard.png'), scale: 'css', animations: 'disabled' });
+    await save.tap();
+    await expect(page.locator('#notepad-editor [data-tag="bed"]')).toHaveText('Bed 2');
+  });
   test('replacement Undo restores the original caret before redo and typing', async ({ page }, info) => {
     await seed(page, true);
     const original = await caret(page);

@@ -2824,7 +2824,12 @@ select:focus {
   z-index: 220;
   display: grid;
   place-items: center;
-  padding: max(18px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) max(18px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+  grid-template-rows: minmax(0, 1fr);
+  --sheet-margin: 18px;
+  padding: calc(var(--bed-covered-top, 0px) + max(var(--sheet-margin), env(safe-area-inset-top)))
+    max(var(--sheet-margin), env(safe-area-inset-right))
+    max(calc(var(--bed-covered-bottom, 0px) + var(--sheet-margin)), env(safe-area-inset-bottom))
+    max(var(--sheet-margin), env(safe-area-inset-left));
   background: rgba(38, 31, 25, 0.28);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
@@ -2833,7 +2838,7 @@ select:focus {
 
 .bed-action-sheet {
   width: min(420px, 100%);
-  max-height: min(76dvh, 620px);
+  max-height: min(100%, 76dvh, 620px);
   display: grid;
   gap: 14px;
   overflow-y: auto;
@@ -2987,12 +2992,12 @@ select:focus {
 @media (max-width: 560px) {
   .bed-action-layer {
     place-items: end center;
-    padding: 12px max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    --sheet-margin: 12px;
   }
 
   .bed-action-sheet {
     width: 100%;
-    max-height: min(72dvh, 560px);
+    max-height: min(100%, 72dvh, 560px);
     border-radius: 16px;
   }
 }
@@ -3725,7 +3730,7 @@ select:focus {
   }
 
   .mobile-tag-dock {
-    position: fixed;
+    position: absolute;
     left: 0;
     top: auto;
     right: auto;

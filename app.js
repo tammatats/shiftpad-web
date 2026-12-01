@@ -45,7 +45,7 @@ const SHORT_NOTE_SCROLL_STALL_FRAMES = 3;
 const SHORT_NOTE_SCROLL_SETTLE_DURATION_MS = 260;
 const NOTE_DOCUMENT_CLIENT_ID_KEY = "shiftpad-note-client-id-v1";
 const CLOUD_OUTBOX_NAMESPACE = "shiftpad-cloud-outbox-v1";
-const APP_BUILD = "2026-11-26-app-reopen-recovery";
+const APP_BUILD = "2026-12-01-keyboard-visibility";
 window.SHIFTPAD_APP_BUILD = APP_BUILD;
 const IS_LOCAL_E2E = ["127.0.0.1", "localhost"].includes(window.location.hostname) && new URLSearchParams(window.location.search).get("e2e") === "1";
 const WORKSPACE_KEYS = ["shift", "day"];
@@ -223,6 +223,7 @@ const uiState = {
   lastViewportDebugAt: 0,
   caretScrollRaf: 0,
   mobileTagPositionRaf: 0,
+  editorVisibleHeight: null,
   mobileTagPositionUntil: 0,
   lastCaretAutoScrollAt: 0,
   lastCaretAutoScrollTop: 0,
@@ -343,6 +344,7 @@ function initMobileViewportDock() {
     }
 
     refreshStableIpadViewportHeight();
+    positionBedActionSheet();
 
     const rawKeyboardOffset = getVisualKeyboardOffset();
     const keyboardOffset = rawKeyboardOffset < 24 ? 0 : rawKeyboardOffset;
@@ -3454,11 +3456,19 @@ function renderBedActionSheet({ focusRenameImmediately = false } = {}) {
     </div>
   `;
 
+  positionBedActionSheet();
   if (action.mode === "rename") {
     const focusRenameInput = () => {
       const input = refs.bedActionRoot.querySelector("[data-bed-name-input]");
-      input?.focus();
+      input?.focus({ preventScroll: true });
       input?.select();
+      const settleUntil = performance.now() + 1200;
+      const settleKeyboard = () => {
+        if (!input?.isConnected || document.activeElement !== input || document.hidden) return;
+        positionBedActionSheet();
+        if (performance.now() < settleUntil) window.requestAnimationFrame(settleKeyboard);
+      };
+      window.requestAnimationFrame(settleKeyboard);
     };
     if (focusRenameImmediately) {
       focusRenameInput();
@@ -3466,6 +3476,18 @@ function renderBedActionSheet({ focusRenameImmediately = false } = {}) {
       window.requestAnimationFrame(focusRenameInput);
     }
   }
+}
+
+function positionBedActionSheet() {
+  const layer = refs.bedActionRoot?.firstElementChild;
+  const viewport = window.visualViewport;
+  if (!layer || !viewport) return;
+  // iOS may pan a fixed layer as it brings up the keyboard. Reserve only
+  // the part of this particular layer outside the visible screen.
+  const bounds = layer.getBoundingClientRect();
+  const top = Math.max(0, viewport.offsetTop);
+  setDockStyleValue(layer, "--bed-covered-top", `${Math.max(0, Math.round(top - bounds.top))}px`);
+  setDockStyleValue(layer, "--bed-covered-bottom", `${Math.max(0, Math.round(bounds.bottom - top - viewport.height))}px`);
 }
 
 function renderBedActionOptions(canMove) {
@@ -5826,6 +5848,7 @@ function focusEditorFromTap(editor, target) {
   uiState.editorFocused = editor.contains(document.activeElement);
   syncMobileTagDock();
   rememberEditorSelection(editor);
+  if (isCompactMobileLayout()) queueEditorCaretVisibilityCheck(editor, "editor-tap");
 }
 
 function handleMobileTagDockAction(event) {
@@ -6039,6 +6062,13 @@ function queueMobileTagDockPosition() {
     if (document.hidden || !isCompactMobileLayout() ||
       !refs.mobileTagRoot?.querySelector(".mobile-tag-dock.is-visible")) return;
     positionMobileTagDock();
+    const editor = document.activeElement;
+    const height = window.visualViewport?.height || window.innerHeight;
+    const previousHeight = uiState.editorVisibleHeight;
+    uiState.editorVisibleHeight = editor?.id === "notepad-editor" ? height : null;
+    if (uiState.editorVisibleHeight !== null && previousHeight !== null && height < previousHeight) {
+      keepEditorCaretVisible(editor, { reason: "keyboard-opening", force: true });
+    }
     if (uiState.editorFocused || performance.now() < uiState.mobileTagPositionUntil) {
       uiState.mobileTagPositionRaf = window.requestAnimationFrame(update);
     }
@@ -6081,11 +6111,18 @@ function positionMobileTagDock() {
     // Its fixed-layer rect can lag scrolling; feeding that rect back into the
     // transform makes the button chase the page and accumulate corrections.
     const heightLoss = window.innerHeight - visualHeight;
-    const keyboardOrZoom = heightLoss > 120 || (viewport?.scale || 1) > 1.01;
+    const editorActive = document.activeElement?.id === "notepad-editor";
+    const zoomed = (viewport?.scale || 1) > 1.01;
+    const keyboardOrZoom = (editorActive && heightLoss > 120) || zoomed;
     const root = document.documentElement;
-    const needsAccessoryClearance = !keyboardOrZoom && isStandaloneApp() &&
-      document.activeElement?.id === "notepad-editor";
-    let offset = keyboardOrZoom ? visualTop - heightLoss : 0;
+    const needsAccessoryClearance = !keyboardOrZoom && isStandaloneApp() && editorActive;
+    // The dock is anchored to this untransformed fixed container. If Safari
+    // already lifted it, applying the full keyboard height would lift it twice.
+    let offset = 0;
+    if (keyboardOrZoom) {
+      const fixedBottom = refs.mobileTagRoot.getBoundingClientRect().bottom;
+      offset = visualTop + visualHeight - fixedBottom;
+    }
     if (needsAccessoryClearance) {
       // The standalone iPhone text-input accessory can cover the bottom of
       // the screen while reporting no change to the visual viewport.
@@ -6988,7 +7025,8 @@ function queueEditorCaretVisibilityCheck(editor, reason = "input") {
   window.clearTimeout(uiState.caretVisibilityTimer);
   uiState.caretScrollRaf = window.requestAnimationFrame(() => {
     uiState.caretScrollRaf = 0;
-    keepEditorCaretVisible(editor, { reason });
+    if (reason === "editor-tap") positionMobileTagDock();
+    keepEditorCaretVisible(editor, { reason, force: reason === "editor-tap" });
   });
   // Desktop WebKit may scroll its large contenteditable after the first frame
   // of a handled beforeinput. Recheck once it settles, without changing focus.
@@ -7007,17 +7045,25 @@ function keepEditorCaretVisible(editor, { reason = "input", force = false } = {}
   if (!editor || !uiState.editorFocused) return;
 
   const viewport = window.visualViewport;
-  const keyboardVisible = getVisualKeyboardOffset() >= 24;
-  const rect = getCaretRect() || getCurrentEditorLine()?.getBoundingClientRect() || editor.getBoundingClientRect();
-  const viewportTop = keyboardVisible ? viewport?.offsetTop || 0 : 0;
-  const viewportHeight = keyboardVisible ? viewport?.height || window.innerHeight : window.innerHeight;
   const compact = isCompactMobileLayout();
+  const selection = window.getSelection();
+  if (!selection?.rangeCount || !isNodeInsideEditor(editor, selection.anchorNode)) return;
+  if (compact && (!selection.isCollapsed || document.activeElement !== editor || uiState.editorTapScroll?.moved)) return;
+  const rect = compact
+    ? Array.from(selection.getRangeAt(0).getClientRects()).find(item => item.height) || getCurrentEditorLine()?.getBoundingClientRect()
+    : getCaretRect() || getCurrentEditorLine()?.getBoundingClientRect();
+  if (!rect) return;
+  const viewportTop = compact ? Math.max(0, viewport?.offsetTop || 0) : 0;
+  const viewportHeight = compact ? viewport?.height || window.innerHeight : window.innerHeight;
   const desktopTags = refs.editorRoot.querySelector(".quick-tags");
   const visibleTop = compact ? Math.max(viewportTop + 12, (refs.topControlStack?.getBoundingClientRect().bottom || 0) + 8) :
     Math.max(refs.topControlStack?.getBoundingClientRect().bottom || 0,
       desktopTags?.getBoundingClientRect().bottom || 0) + 12;
-  const visibleBottom = viewportTop + viewportHeight - (compact ? 132 : 24);
-  const deadZone = force ? 8 : 32;
+  const toolbar = compact && refs.mobileTagRoot?.querySelector(".mobile-tag-dock.is-visible .mobile-editor-toolbar");
+  const visibleBottom = compact
+    ? Math.min(viewportTop + viewportHeight, toolbar ? toolbar.getBoundingClientRect().top : Infinity) - 14
+    : viewportTop + viewportHeight - 24;
+  const deadZone = force || compact ? 0 : 32;
   const padding = force ? 8 : 18;
   const topOverflow = visibleTop - rect.top;
   const bottomOverflow = rect.bottom - visibleBottom;
@@ -7032,10 +7078,10 @@ function keepEditorCaretVisible(editor, { reason = "input", force = false } = {}
   if (nextScrollTop === null) return;
   nextScrollTop = Math.round(nextScrollTop);
   const currentScrollTop = Math.round(window.scrollY);
-  if (Math.abs(nextScrollTop - currentScrollTop) < 16) return;
+  if (Math.abs(nextScrollTop - currentScrollTop) < (compact ? 2 : 16)) return;
 
   const now = performance.now();
-  if (compact && now - uiState.lastCaretAutoScrollAt < 220 && Math.abs(nextScrollTop - uiState.lastCaretAutoScrollTop) < 48) {
+  if (compact && !force && now - uiState.lastCaretAutoScrollAt < 220 && Math.abs(nextScrollTop - uiState.lastCaretAutoScrollTop) < 48) {
     return;
   }
 
