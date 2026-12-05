@@ -45,7 +45,7 @@ const SHORT_NOTE_SCROLL_STALL_FRAMES = 3;
 const SHORT_NOTE_SCROLL_SETTLE_DURATION_MS = 260;
 const NOTE_DOCUMENT_CLIENT_ID_KEY = "shiftpad-note-client-id-v1";
 const CLOUD_OUTBOX_NAMESPACE = "shiftpad-cloud-outbox-v1";
-const APP_BUILD = "2026-12-05-deep-note-toolbar";
+const APP_BUILD = "2026-12-05-deep-note-toolbar.2";
 window.SHIFTPAD_APP_BUILD = APP_BUILD;
 const IS_LOCAL_E2E = ["127.0.0.1", "localhost"].includes(window.location.hostname) && new URLSearchParams(window.location.search).get("e2e") === "1";
 const WORKSPACE_KEYS = ["shift", "day"];
@@ -5910,6 +5910,7 @@ function handleMobileTagDockAction(event) {
       };
     }
     syncMobileTagDock();
+    if (wasEditing && isLikelyIphoneDevice()) queueEditorCaretVisibilityCheck(editor, "tag-menu");
     finishEditorDebugAction(debugEntry, {
       success: true,
       handledBy: "toggleMobileTagMenu",
@@ -6726,11 +6727,15 @@ function captureEditorCaretDebugSnapshot(editor) {
   };
 }
 
-function rememberEditorTapScroll(event) {
-  if (!isCompactMobileLayout()) return;
+function cancelPendingCaretScroll() {
   uiState.iphoneCaretSettleUntil = 0;
   window.cancelAnimationFrame(uiState.caretScrollRaf);
   window.clearTimeout(uiState.caretVisibilityTimer);
+}
+
+function rememberEditorTapScroll(event) {
+  if (!isCompactMobileLayout()) return;
+  cancelPendingCaretScroll();
   const viewport = window.visualViewport;
   const point = getEditorPointerPoint(event);
   uiState.editorTapScroll = {
@@ -7073,15 +7078,16 @@ function queueEditorCaretVisibilityCheck(editor, reason = "input") {
     // A tap can trigger a second native pan after the first animation frame.
     // In that case only reveal a line covered by the bottom controls.
     uiState.iphoneCaretSettleReason = reason === "editor-tap" ? "post-tap-pan" : "post-edit-pan";
-    uiState.iphoneCaretSettleUntil = ["editor-tap", "quick-tag", "enter"].includes(reason) || getVisualKeyboardOffset() > 120
+    uiState.iphoneCaretSettleUntil = ["editor-tap", "quick-tag", "tag-menu", "enter", "bed-finalize"].includes(reason) || getVisualKeyboardOffset() > 120
       ? performance.now() + 400 : 0;
   }
   window.cancelAnimationFrame(uiState.caretScrollRaf);
   window.clearTimeout(uiState.caretVisibilityTimer);
   uiState.caretScrollRaf = window.requestAnimationFrame(() => {
     uiState.caretScrollRaf = 0;
-    if (reason === "editor-tap") positionMobileTagDock();
-    keepEditorCaretVisible(editor, { reason, force: reason === "editor-tap" });
+    const editingOnIphone = performance.now() < uiState.iphoneCaretSettleUntil;
+    if (reason === "editor-tap" || editingOnIphone) positionMobileTagDock();
+    keepEditorCaretVisible(editor, { reason, force: reason === "editor-tap" || editingOnIphone });
   });
   // Desktop WebKit may scroll its large contenteditable after the first frame
   // of a handled beforeinput. Recheck once it settles, without changing focus.
@@ -11736,6 +11742,8 @@ function jumpToBedInEditor(bedLabel, { behavior = "smooth", keepVisible = false,
   });
   const line = target?.closest("div, p") || target;
   if (!line) return;
+  // A pending correction for the previous edit must yield to explicit navigation.
+  cancelPendingCaretScroll();
   line.scrollIntoView({ behavior, block: "center" });
   setBedIndexVisible(true);
   if (updateIndex) {
