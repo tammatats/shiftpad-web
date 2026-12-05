@@ -343,3 +343,40 @@ test("a pending caret correction yields to the next scrolling gesture", async ({
   });
   expect(Math.abs(drift)).toBeLessThanOrEqual(1);
 });
+
+for (const height of [337, 474]) {
+  test(`More reveals the same insertion point after a keyboard-open scroll at ${height}px`, async ({ page }) => {
+    const editor = page.locator("#notepad-editor");
+    const line = editor.locator(":scope > div").nth(47);
+    await line.evaluate(el => scrollBy(0, el.getBoundingClientRect().top - 240));
+    await line.tap({ position: { x: 41, y: 10 } });
+    await page.evaluate(height => {
+      window.testViewport.height = height;
+      visualViewport.dispatchEvent(new Event("resize"));
+    }, height);
+    await expect.poll(() => page.evaluate(() => uiState.editorVisibleHeight)).toBe(height);
+    const original = await page.evaluate(() => createEditorSelectionBookmark(
+      document.querySelector("#notepad-editor"), getSelection().getRangeAt(0)
+    ));
+    await line.evaluate(el => {
+      for (const [type, y] of [["pointerdown", 230], ["pointermove", 410], ["pointercancel", 410]]) {
+        el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "touch", clientX: 40, clientY: y }));
+      }
+      scrollBy(0, -235);
+    });
+    const gap = () => line.evaluate(el => document.querySelector(".mobile-editor-toolbar").getBoundingClientRect().top - el.getBoundingClientRect().bottom);
+    await expect.poll(gap).toBeLessThan(0);
+    await page.locator("[data-mobile-tag-toggle]").tap();
+    await expect(page.locator("[data-mobile-tag-toggle]")).toHaveAttribute("aria-expanded", "true");
+    await expect.poll(gap).toBeGreaterThan(0);
+    await expect(editor).toBeFocused();
+    expect(await page.evaluate(() => createEditorSelectionBookmark(
+      document.querySelector("#notepad-editor"), getSelection().getRangeAt(0)
+    ))).toEqual(original);
+    await page.locator("[data-mobile-tag=io]").tap();
+    // The closing tray must disappear immediately; its desktop grid would cover the line.
+    const tray = page.locator(".mobile-tag-tray");
+    expect(await tray.evaluate(el => !el.getClientRects().length || getComputedStyle(el).visibility === "hidden")).toBe(true);
+    await expect(line.locator("[data-tag=io]")).toHaveCount(1);
+  });
+}

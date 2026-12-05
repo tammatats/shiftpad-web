@@ -45,7 +45,7 @@ const SHORT_NOTE_SCROLL_STALL_FRAMES = 3;
 const SHORT_NOTE_SCROLL_SETTLE_DURATION_MS = 260;
 const NOTE_DOCUMENT_CLIENT_ID_KEY = "shiftpad-note-client-id-v1";
 const CLOUD_OUTBOX_NAMESPACE = "shiftpad-cloud-outbox-v1";
-const APP_BUILD = "2026-12-05-keyboard-pan";
+const APP_BUILD = "2026-12-05-keyboard-pan.2";
 window.SHIFTPAD_APP_BUILD = APP_BUILD;
 const IS_LOCAL_E2E = ["127.0.0.1", "localhost"].includes(window.location.hostname) && new URLSearchParams(window.location.search).get("e2e") === "1";
 const WORKSPACE_KEYS = ["shift", "day"];
@@ -5907,6 +5907,8 @@ function handleMobileTagDockAction(event) {
     // iOS can blur the editor between press and release. Restore its focus
     // only if the user was already editing when they pressed More.
     if (wasEditing) {
+      // A completed toolbar tap ends the previous note-scroll gesture.
+      clearEditorTapScrollForInput();
       restoreEditorFocusAndSelection();
     } else {
       uiState.editorFocused = false;
@@ -5930,6 +5932,7 @@ function handleMobileTagDockAction(event) {
   }
   const tagButton = event.target.closest("[data-mobile-tag], [data-mobile-direct-tag]");
   if (tagButton) {
+    clearEditorTapScrollForInput();
     cancelToolbarCaretSettle();
     handleQuickTag(tagButton.dataset.mobileTag || tagButton.dataset.mobileDirectTag);
     uiState.mobileTagsOpen = false;
@@ -7136,7 +7139,10 @@ function keepEditorCaretVisible(editor, { reason = "input", force = false } = {}
     ? Math.min(viewportTop + viewportHeight, toolbar ? toolbar.getBoundingClientRect().top : Infinity) - 14
     : viewportTop + viewportHeight - 24;
   const deadZone = force || compact ? 0 : 32;
-  const padding = force ? 8 : 18;
+  const preferredPadding = force ? 8 : 18;
+  // On a short keyboard viewport, extra padding at one edge can push the
+  // caret past the other edge and trigger a correction in the opposite direction.
+  const padding = compact ? Math.min(preferredPadding, Math.max(0, visibleBottom - visibleTop - rect.height)) : preferredPadding;
   const topOverflow = visibleTop - rect.top;
   const bottomOverflow = rect.bottom - visibleBottom;
   let nextScrollTop = null;
@@ -7164,6 +7170,7 @@ function keepEditorCaretVisible(editor, { reason = "input", force = false } = {}
     left: window.scrollX,
     behavior: "auto"
   });
+  if (toolbar && toolbar.closest('[data-mobile-tag-mode="document-keyboard"]')) positionMobileTagDock();
   appendViewportDebugLog(`caret-auto-scroll:${reason}`, "keepEditorCaretVisible");
 }
 

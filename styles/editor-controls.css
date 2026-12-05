@@ -21,6 +21,7 @@
 /* Keep More at the same height so opening it never covers the insertion line. */
 .iphone-tag-dock.is-open .mobile-editor-toolbar { justify-content: flex-end; }
 .iphone-tag-dock.is-open .mobile-editor-toolbar > :not([data-mobile-tag-toggle]) { display: none; }
+.iphone-tag-dock .mobile-tag-tray { display: none; }
 .iphone-tag-dock.is-open .mobile-tag-tray {
   inset: auto 56px 4px 4px;
   z-index: 1;
