@@ -17,3 +17,35 @@
 @media (min-width: 861px) { #tag-choice-root { bottom: 24px; right: max(24px, calc((100vw - 1240px) / 2)); } }
 
 [data-startup-status] a { display: inline-flex; align-items: center; min-height: 44px; margin-top: 8px; text-decoration: none; }
+
+/* Keep More at the same height so opening it never covers the insertion line. */
+.iphone-tag-dock.is-open .mobile-editor-toolbar { justify-content: flex-end; }
+.iphone-tag-dock.is-open .mobile-editor-toolbar > :not([data-mobile-tag-toggle]) { display: none; }
+.iphone-tag-dock.is-open .mobile-tag-tray {
+  inset: auto 56px 4px 4px;
+  z-index: 1;
+  display: flex;
+  width: auto;
+  padding: 0;
+  gap: 4px;
+  overflow: auto hidden;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: none;
+}
+.iphone-tag-dock.is-open .mobile-tag-tray button { flex: 0 0 auto; min-width: 48px; min-height: 44px; padding: 0 10px; }
+.iphone-tag-dock .mobile-tag-tray :is([data-mobile-tag="bed"], [data-mobile-tag="hn"], [data-mobile-tag="todo"]) { order: 1; }
+#mobile-tag-root:has(.is-visible[data-mobile-tag-mode="document-keyboard"]) {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 0;
+}
+.mobile-tag-dock[data-mobile-tag-mode="document-keyboard"] {
+  top: var(--document-toolbar-top);
+  bottom: auto;
+  transform: translateX(var(--mobile-tag-x));
+}

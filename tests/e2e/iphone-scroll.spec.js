@@ -214,3 +214,70 @@ test("standalone iPhone keeps the toolbar above an unreported input accessory", 
   await expect(dock).toHaveAttribute("data-mobile-tag-mode", "native-fixed");
   expect((await scrollAndMeasure(page, 500)).every(sample => sample.y === 0)).toBe(true);
 });
+
+test("deep iPhone edit keeps Bed and More I/O reachable above the native keyboard strip", async ({ page }, info) => {
+  const editor = page.locator("#notepad-editor");
+  const toolbar = page.locator(".mobile-editor-toolbar");
+  const more = page.locator("[data-mobile-tag-toggle]");
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "standalone", { value: true });
+    // The native accessory in the recording overlaps the reported visual viewport.
+    window.testViewport.height = 410;
+    const keyboard = document.createElement("div");
+    keyboard.id = "keyboard-and-strip";
+    keyboard.textContent = "Keyboard controls";
+    Object.assign(keyboard.style, {
+      position: "fixed", inset: "366px 0 0", zIndex: "9999", background: "#ccd0d6",
+      textAlign: "center", padding: "10px", font: "14px system-ui"
+    });
+    document.body.append(keyboard);
+    visualViewport.dispatchEvent(new Event("resize"));
+  });
+  const line = editor.locator(":scope > div").nth(60);
+  await line.evaluate(el => scrollBy(0, el.getBoundingClientRect().top - 245));
+  await line.tap({ position: { x: 75, y: 10 } });
+  await page.keyboard.press("End");
+  await page.keyboard.type(" practice");
+  const assertEditingVisible = async () => {
+    await expect(editor).toBeFocused();
+    await expect.poll(() => toolbar.evaluate(el => {
+      const bar = el.getBoundingClientRect();
+      const caret = getCurrentEditorLine()?.getBoundingClientRect();
+      const visibleTop = Math.max(visualViewport.offsetTop, document.querySelector(".top-control-stack").getBoundingClientRect().bottom);
+      return Boolean(caret && caret.top >= visibleTop && caret.bottom <= bar.top &&
+        bar.bottom <= document.querySelector("#keyboard-and-strip").getBoundingClientRect().top);
+    })).toBe(true);
+  };
+  await assertEditingVisible();
+  await page.keyboard.press("Enter");
+  await page.locator("[data-mobile-direct-tag=bed]").tap();
+  await page.keyboard.type("72");
+  await assertEditingVisible();
+  await page.keyboard.press("Enter");
+  await expect(editor.locator("[data-tag=bed]")).toHaveText("Bed 72");
+  const beforeMenu = await page.evaluate(() => ({ top: getCurrentEditorLine().getBoundingClientRect().top, id: getCurrentEditorLine().dataset.lineId }));
+  // The physical mirrored iPhone sends this mouse prelude to <html> before
+  // the real touch. Allowing its default action dismisses the keyboard.
+  await page.evaluate(() => {
+    const options = { bubbles: true, cancelable: true, clientX: -1, clientY: -scrollY - 1 };
+    const html = document.documentElement;
+    const pointerAllowed = html.dispatchEvent(new PointerEvent("pointerdown", { ...options, pointerType: "mouse" }));
+    if (pointerAllowed && html.dispatchEvent(new MouseEvent("mousedown", options))) document.activeElement.blur();
+  });
+  await expect(editor).toBeFocused();
+  await more.tap();
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  await assertEditingVisible();
+  await expect.poll(() => page.locator(".mobile-tag-tray").evaluate(el =>
+    el.getBoundingClientRect().top >= getCurrentEditorLine().getBoundingClientRect().bottom
+  )).toBe(true);
+  await page.screenshot({ path: info.outputPath("deep-more.png"), scale: "css" });
+  await page.locator("[data-mobile-tag=io]").tap();
+  await page.keyboard.type(" practice output");
+  await assertEditingVisible();
+  const ioLine = editor.locator(":scope > div").filter({ has: page.locator("[data-tag=io]") });
+  await expect(ioLine).toHaveAttribute("data-line-id", beforeMenu.id);
+  await expect(ioLine).toContainText("practice output");
+  expect(Math.abs((await ioLine.boundingBox()).y - beforeMenu.top)).toBeLessThan(45);
+  await page.screenshot({ path: info.outputPath("deep-io.png"), scale: "css" });
+});

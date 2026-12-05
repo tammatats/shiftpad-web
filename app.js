@@ -45,7 +45,7 @@ const SHORT_NOTE_SCROLL_STALL_FRAMES = 3;
 const SHORT_NOTE_SCROLL_SETTLE_DURATION_MS = 260;
 const NOTE_DOCUMENT_CLIENT_ID_KEY = "shiftpad-note-client-id-v1";
 const CLOUD_OUTBOX_NAMESPACE = "shiftpad-cloud-outbox-v1";
-const APP_BUILD = "2026-12-01-keyboard-visibility";
+const APP_BUILD = "2026-12-05-deep-note-toolbar";
 window.SHIFTPAD_APP_BUILD = APP_BUILD;
 const IS_LOCAL_E2E = ["127.0.0.1", "localhost"].includes(window.location.hostname) && new URLSearchParams(window.location.search).get("e2e") === "1";
 const WORKSPACE_KEYS = ["shift", "day"];
@@ -224,6 +224,8 @@ const uiState = {
   caretScrollRaf: 0,
   mobileTagPositionRaf: 0,
   editorVisibleHeight: null,
+  iphoneCaretSettleUntil: 0,
+  iphoneCaretSettleReason: "",
   mobileTagPositionUntil: 0,
   lastCaretAutoScrollAt: 0,
   lastCaretAutoScrollTop: 0,
@@ -482,7 +484,7 @@ function getVisualKeyboardOffset() {
   const viewport = window.visualViewport;
   if (!viewport) return 0;
   const heightLoss = Math.max(0, window.innerHeight - viewport.height);
-  if (isIpadSplitViewLayout() && heightLoss >= 48) {
+  if ((isIpadSplitViewLayout() || (isLikelyIphoneDevice() && document.activeElement?.id === "notepad-editor")) && heightLoss >= 48) {
     return heightLoss;
   }
   return Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
@@ -1286,6 +1288,9 @@ function bindEvents() {
       restoreEditorSelectionAfterScreenSwitch("keydown");
       hideBedIndex();
       handleNotepadKeydown(event);
+      if (event.defaultPrevented && event.key === "Enter" && isCompactMobileLayout()) {
+        queueEditorCaretVisibilityCheck(editor, "enter");
+      }
     }
   });
 
@@ -1305,6 +1310,19 @@ function bindEvents() {
       queueEditorCaretVisibilityCheck(editor, event.inputType || "beforeinput");
     }
   });
+
+  // Mirroring sends an off-screen mouse press to <html> just before the
+  // real touch. Its default action blurs the editor and pans the whole note.
+  if (isLikelyIphoneDevice()) {
+    const ignoreOffscreenMousePress = event => {
+      if (event.target === document.documentElement && event.clientX < 0 && event.clientY < 0 &&
+          (!event.pointerType || event.pointerType === "mouse") && document.activeElement?.id === "notepad-editor") {
+        event.preventDefault();
+      }
+    };
+    document.addEventListener("pointerdown", ignoreOffscreenMousePress, true);
+    document.addEventListener("mousedown", ignoreOffscreenMousePress, true);
+  }
 
   let mobileTagTouchStart = null;
   const cancelMobileTagPress = () => {
@@ -1343,7 +1361,7 @@ function bindEvents() {
     if (!event.target.closest("[data-mobile-tag-toggle], [data-mobile-tag], [data-mobile-direct-tag]")) return;
     mobileTagTouchStart = getEditorPointerPoint(event);
     rememberMobileTagSelection(event);
-    if (event.target.closest("[data-mobile-tag-toggle]") && uiState.mobileTagSelection?.editorWasFocused) {
+    if (!event.target.closest(".mobile-tag-tray") && uiState.mobileTagSelection?.editorWasFocused) {
       event.preventDefault();
     }
   }, { passive: false });
@@ -6023,6 +6041,7 @@ function syncMobileTagDock() {
     clearPendingTagChoice();
     document.documentElement.style.removeProperty("--iphone-accessory-clearance");
   }
+  dock.classList.toggle("iphone-tag-dock", isLikelyIphoneDevice());
   const isOpen = shouldShow && uiState.mobileTagsOpen;
   if (!isOpen) uiState.mobileTagMenuSelection = null;
   dock.classList.toggle("is-visible", shouldShow);
@@ -6057,6 +6076,7 @@ function queueMobileTagDockPosition() {
   // never require a user scroll to discover the final geometry.
   uiState.mobileTagPositionUntil = performance.now() + 1200;
   if (uiState.mobileTagPositionRaf) return;
+  let lastPageTop;
   const update = () => {
     uiState.mobileTagPositionRaf = 0;
     if (document.hidden || !isCompactMobileLayout() ||
@@ -6069,6 +6089,12 @@ function queueMobileTagDockPosition() {
     if (uiState.editorVisibleHeight !== null && previousHeight !== null && height < previousHeight) {
       keepEditorCaretVisible(editor, { reason: "keyboard-opening", force: true });
     }
+    const pageTop = window.visualViewport?.pageTop ?? window.scrollY;
+    if (editor?.id === "notepad-editor" && performance.now() < uiState.iphoneCaretSettleUntil &&
+        lastPageTop !== undefined && Math.abs(pageTop - lastPageTop) > 1) {
+      keepEditorCaretVisible(editor, { reason: uiState.iphoneCaretSettleReason, force: true });
+    }
+    lastPageTop = pageTop;
     if (uiState.editorFocused || performance.now() < uiState.mobileTagPositionUntil) {
       uiState.mobileTagPositionRaf = window.requestAnimationFrame(update);
     }
@@ -6119,9 +6145,17 @@ function positionMobileTagDock() {
     // The dock is anchored to this untransformed fixed container. If Safari
     // already lifted it, applying the full keyboard height would lift it twice.
     let offset = 0;
-    if (keyboardOrZoom) {
-      const fixedBottom = refs.mobileTagRoot.getBoundingClientRect().bottom;
-      offset = visualTop + visualHeight - fixedBottom;
+    if (keyboardOrZoom && !zoomed && isStandaloneApp() && editorActive) {
+      // A fixed layer can lag behind the page while iOS pans to the caret.
+      // Anchor the editing toolbar in document coordinates for this keyboard
+      // session, with room for the native input assistant in front of the keys.
+      const pageBottom = viewport.pageTop + visualHeight;
+      const accessoryHeight = 44;
+      const inset = marginBottom + dockHeight + accessoryHeight;
+      setDockStyleValue(dock, "--document-toolbar-top", `${Math.round(pageBottom - inset)}px`);
+      setDockStyleValue(root, "--iphone-accessory-clearance", `${heightLoss + inset + 24}px`);
+      dock.dataset.mobileTagMode = "document-keyboard";
+      return;
     }
     if (needsAccessoryClearance) {
       // The standalone iPhone text-input accessory can cover the bottom of
@@ -6132,6 +6166,7 @@ function positionMobileTagDock() {
       dock.dataset.mobileTagMode = "input-accessory";
     } else {
       root.style.removeProperty("--iphone-accessory-clearance");
+      if (keyboardOrZoom) offset = visualTop + visualHeight - refs.mobileTagRoot.getBoundingClientRect().bottom;
       dock.dataset.mobileTagMode = keyboardOrZoom ? "visual-viewport" : "native-fixed";
     }
     setDockStyleValue(dock, "--mobile-tag-y", `${Math.round(offset)}px`);
@@ -6466,7 +6501,7 @@ function restoreEditorFocusAndSelection() {
   try {
     // focusin fires synchronously on iOS and may expose Safari's temporary
     // default range. Restore our saved range before remembering a new one.
-    editor.focus({ preventScroll: true });
+    if (document.activeElement !== editor) editor.focus({ preventScroll: true });
     restoreSavedEditorSelection(editor);
     clearScreenSwitchSelectionRestore();
   } finally {
@@ -6693,6 +6728,9 @@ function captureEditorCaretDebugSnapshot(editor) {
 
 function rememberEditorTapScroll(event) {
   if (!isCompactMobileLayout()) return;
+  uiState.iphoneCaretSettleUntil = 0;
+  window.cancelAnimationFrame(uiState.caretScrollRaf);
+  window.clearTimeout(uiState.caretVisibilityTimer);
   const viewport = window.visualViewport;
   const point = getEditorPointerPoint(event);
   uiState.editorTapScroll = {
@@ -6844,8 +6882,11 @@ function restoreSavedEditorSelection(editor, options = {}) {
       return restoreEditorSelection(editor);
     }
     try {
-      selection.removeAllRanges();
-      selection.addRange(uiState.savedSelection.cloneRange());
+      const live = selection.rangeCount ? selection.getRangeAt(0) : null;
+      if (!sameEditorRange(live, uiState.savedSelection)) {
+        selection.removeAllRanges();
+        selection.addRange(uiState.savedSelection.cloneRange());
+      }
       return true;
     } catch {
       uiState.savedSelection = null;
@@ -6929,6 +6970,11 @@ function getBookmarkText(text) {
   return String(text || "").replace(/[\u200b\ufeff]/g, "");
 }
 
+function sameEditorRange(current, target) {
+  return current && current.startContainer === target.startContainer && current.startOffset === target.startOffset &&
+    current.endContainer === target.endContainer && current.endOffset === target.endOffset;
+}
+
 function restoreEditorSelectionBookmark(editor) {
   const bookmark = uiState.savedSelectionBookmark;
   const noteId = getCurrentNote()?.id || "";
@@ -6943,8 +6989,10 @@ function restoreEditorSelectionBookmark(editor) {
     range.setEnd(end.node, end.offset);
     const selection = window.getSelection();
     if (!selection) return false;
-    selection.removeAllRanges();
-    selection.addRange(range);
+    if (!sameEditorRange(selection.rangeCount ? selection.getRangeAt(0) : null, range)) {
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
     uiState.savedSelection = range.cloneRange();
     return true;
   } catch {
@@ -7021,6 +7069,13 @@ function isSavedSelectionUsable(editor, range) {
 
 function queueEditorCaretVisibilityCheck(editor, reason = "input") {
   if (!editor || !uiState.editorFocused) return;
+  if (isLikelyIphoneDevice()) {
+    // A tap can trigger a second native pan after the first animation frame.
+    // In that case only reveal a line covered by the bottom controls.
+    uiState.iphoneCaretSettleReason = reason === "editor-tap" ? "post-tap-pan" : "post-edit-pan";
+    uiState.iphoneCaretSettleUntil = ["editor-tap", "quick-tag", "enter"].includes(reason) || getVisualKeyboardOffset() > 120
+      ? performance.now() + 400 : 0;
+  }
   window.cancelAnimationFrame(uiState.caretScrollRaf);
   window.clearTimeout(uiState.caretVisibilityTimer);
   uiState.caretScrollRaf = window.requestAnimationFrame(() => {
@@ -7071,7 +7126,7 @@ function keepEditorCaretVisible(editor, { reason = "input", force = false } = {}
 
   if (bottomOverflow > deadZone) {
     nextScrollTop = Math.max(0, window.scrollY + bottomOverflow + padding);
-  } else if (topOverflow > deadZone) {
+  } else if (reason !== "post-tap-pan" && topOverflow > deadZone) {
     nextScrollTop = Math.max(0, window.scrollY - topOverflow - padding);
   }
 
