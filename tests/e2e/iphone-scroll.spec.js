@@ -69,29 +69,32 @@ test("iPhone keyboard offset does not accumulate during scroll or dismissal", as
   await page.evaluate(() => {
     window.testViewport.height = 470;
     visualViewport.dispatchEvent(new Event("resize"));
-    const dock = document.querySelector("[data-mobile-tag-dock]");
-    const rect = dock.getBoundingClientRect.bind(dock);
-    // Model a stale fixed-layer rect during Safari's asynchronous scrolling.
-    // Positioning must depend on viewport metrics, never feed this lag back in.
-    dock.getBoundingClientRect = () => {
-      const actual = rect();
-      return new DOMRect(actual.x, actual.y - Math.min(scrollY, 24), actual.width, actual.height);
-    };
   });
   const dock = page.locator("[data-mobile-tag-dock]");
-  const expectedOffset = await page.evaluate(() => 470 - innerHeight);
-  await expect.poll(() => dock.evaluate(el => parseFloat(el.style.getPropertyValue("--mobile-tag-y")))).toBe(expectedOffset);
+  const toolbar = page.locator(".mobile-editor-toolbar");
+  const bottom = () => toolbar.evaluate(el => el.getBoundingClientRect().bottom);
+  // Finish the opening pan before starting an independent scroll gesture.
+  await expect.poll(() => page.evaluate(() => uiState.editorVisibleHeight)).toBe(470);
   for (const y of [200, 600, 300, 0]) {
-    const samples = await scrollAndMeasure(page, y);
-    expect(samples.every(sample => sample.y === expectedOffset)).toBe(true);
+    await scrollAndMeasure(page, y);
+    expect(await bottom()).toBeLessThanOrEqual(470 - 44);
+    expect(await bottom()).toBeGreaterThan(470 - 90);
   }
-  await page.evaluate(() => {
-    window.testViewport.offsetTop = 80;
-    window.testViewport.height = 390;
-    visualViewport.dispatchEvent(new Event("scroll"));
+  const panSamples = await page.evaluate(() => {
+    const samples = [];
+    // Pan positions measured in Safari while the real keyboard remained open.
+    for (const pan of [156, 116, 76, 0, 22, 82, 165, 0, 178, 0]) {
+      window.testViewport.offsetTop = pan;
+      visualViewport.dispatchEvent(new Event("scroll"));
+      const bar = document.querySelector(".mobile-editor-toolbar").getBoundingClientRect();
+      samples.push(visualViewport.height + pan - bar.bottom);
+    }
+    return samples;
   });
-  // Keyboard panning changes the origin but keeps this visible bottom at 470.
-  await expect.poll(() => dock.evaluate(el => parseFloat(el.style.getPropertyValue("--mobile-tag-y")))).toBe(expectedOffset);
+  for (const gap of panSamples) {
+    expect(gap).toBeGreaterThanOrEqual(44);
+    expect(Math.abs(gap - panSamples[0])).toBeLessThanOrEqual(1);
+  }
   await page.evaluate(() => {
     window.testViewport.offsetTop = 0;
     window.testViewport.height = 470;
@@ -102,6 +105,13 @@ test("iPhone keyboard offset does not accumulate during scroll or dismissal", as
       position: "fixed", top: "470px", bottom: "0", left: "0", right: "0",
       background: "#d1d3d9", color: "#242529", textAlign: "center", padding: "30px 10px", zIndex: "9999"
     });
+    const assistant = document.createElement("div");
+    assistant.textContent = "Keyboard controls";
+    Object.assign(assistant.style, {
+      position: "absolute", top: "-44px", left: "0", width: "100%", height: "44px",
+      background: "#dee1e5", display: "grid", placeItems: "center"
+    });
+    keyboard.append(assistant);
     keyboard.id = "test-keyboard";
     document.body.appendChild(keyboard);
   });
@@ -135,11 +145,11 @@ test("iPhone toolbar uses only the keyboard offset Safari has not already applie
     document.querySelector("#mobile-tag-root").style.bottom = "100px";
     visualViewport.dispatchEvent(new Event("resize"));
   });
-  await expect.poll(bottom).toBe(470 - restingInset);
+  await expect.poll(bottom).toBe(470 - restingInset - 44);
   await page.evaluate(() => {
     document.querySelector("#mobile-tag-root").style.bottom = `${innerHeight - 470 + 42}px`;
   });
-  await expect.poll(bottom).toBe(470 - restingInset);
+  await expect.poll(bottom).toBe(470 - restingInset - 44);
   await editor.evaluate(el => {
     el.blur();
     document.querySelector("#mobile-tag-root").style.bottom = "";
@@ -304,8 +314,32 @@ for (const standalone of [false, true]) {
       return samples;
     }, standalone);
     for (const gap of gaps) {
-      expect(gap).toBeGreaterThanOrEqual(standalone ? 44 : 0);
-      expect(gap).toBeLessThan(standalone ? 90 : 45);
+      expect(gap).toBeGreaterThanOrEqual(44);
+      expect(gap).toBeLessThan(90);
     }
   });
 }
+
+test("a pending caret correction yields to the next scrolling gesture", async ({ page }) => {
+  const editor = page.locator("#notepad-editor");
+  const line = editor.locator(":scope > div").nth(40);
+  await line.evaluate(el => scrollBy(0, el.getBoundingClientRect().top - 240));
+  await line.tap({ position: { x: 40, y: 10 } });
+  await expect(editor).toBeFocused();
+  await expect.poll(() => page.evaluate(() => uiState.editorTapScroll)).toBeNull();
+  const drift = await editor.evaluate(async el => {
+    const pointer = (type, y) => el.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, pointerType: "touch", clientX: 40, clientY: y
+    }));
+    pointer("pointerdown", 240);
+    stabilizeEditorTapScroll(el);
+    // A second gesture starts before the first tap's correction frame runs.
+    pointer("pointerdown", 260);
+    pointer("pointermove", 120);
+    scrollBy(0, 110);
+    const intended = scrollY;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return scrollY - intended;
+  });
+  expect(Math.abs(drift)).toBeLessThanOrEqual(1);
+});

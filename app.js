@@ -45,7 +45,7 @@ const SHORT_NOTE_SCROLL_STALL_FRAMES = 3;
 const SHORT_NOTE_SCROLL_SETTLE_DURATION_MS = 260;
 const NOTE_DOCUMENT_CLIENT_ID_KEY = "shiftpad-note-client-id-v1";
 const CLOUD_OUTBOX_NAMESPACE = "shiftpad-cloud-outbox-v1";
-const APP_BUILD = "2026-12-05-keyboard-opening";
+const APP_BUILD = "2026-12-05-keyboard-pan";
 window.SHIFTPAD_APP_BUILD = APP_BUILD;
 const IS_LOCAL_E2E = ["127.0.0.1", "localhost"].includes(window.location.hostname) && new URLSearchParams(window.location.search).get("e2e") === "1";
 const WORKSPACE_KEYS = ["shift", "day"];
@@ -451,7 +451,7 @@ function initMobileViewportDock() {
   };
   window.visualViewport?.addEventListener("resize", syncEditingViewport);
   window.visualViewport?.addEventListener("scroll", syncEditingViewport);
-  window.addEventListener("scroll", requestViewportOffsetUpdate, { passive: true });
+  window.addEventListener("scroll", syncEditingViewport, { passive: true });
   bindShortNoteScrollGestures();
   window.addEventListener(
     "resize",
@@ -6155,16 +6155,18 @@ function positionMobileTagDock() {
     // The dock is anchored to this untransformed fixed container. If Safari
     // already lifted it, applying the full keyboard height would lift it twice.
     let offset = 0;
-    if (keyboardOrZoom && !zoomed && isStandaloneApp() && editorActive) {
+    if (keyboardOrZoom && !zoomed && editorActive) {
       // A fixed layer can lag behind the page while iOS pans to the caret.
       // Anchor the editing toolbar in document coordinates for this keyboard
       // session, with room for the native input assistant in front of the keys.
-      const pageBottom = viewport.pageTop + visualHeight;
+      dock.dataset.mobileTagMode = "document-keyboard";
+      // The absolute root shares the line rectangles' coordinate system,
+      // even while Safari pans its visual and layout viewports separately.
+      const pageBottom = visualTop + visualHeight - refs.mobileTagRoot.getBoundingClientRect().top;
       const accessoryHeight = 44;
       const inset = marginBottom + dockHeight + accessoryHeight;
       setDockStyleValue(dock, "--document-toolbar-top", `${Math.round(pageBottom - inset)}px`);
       setDockStyleValue(root, "--iphone-accessory-clearance", `${heightLoss + inset + 24}px`);
-      dock.dataset.mobileTagMode = "document-keyboard";
       return;
     }
     if (needsAccessoryClearance) {
@@ -6784,9 +6786,8 @@ function clearEditorTapScrollForInput() {
   uiState.pointerTracking = null;
 }
 
-function stabilizeEditorTapScroll(editor, attempt = 0) {
-  const snapshot = uiState.editorTapScroll;
-  if (!editor || !snapshot || !isCompactMobileLayout()) return;
+function stabilizeEditorTapScroll(editor, attempt = 0, snapshot = uiState.editorTapScroll) {
+  if (!editor || !snapshot || snapshot !== uiState.editorTapScroll || !isCompactMobileLayout()) return;
   const selection = window.getSelection();
   if (snapshot.moved || (selection && selection.rangeCount && !selection.isCollapsed)) {
     uiState.editorTapScroll = null;
@@ -6794,6 +6795,7 @@ function stabilizeEditorTapScroll(editor, attempt = 0) {
   }
 
   window.requestAnimationFrame(() => {
+    if (snapshot !== uiState.editorTapScroll || snapshot.moved) return;
     const viewport = window.visualViewport;
     const now = performance.now();
     const viewportHeight = viewport?.height || window.innerHeight;
@@ -6810,7 +6812,7 @@ function stabilizeEditorTapScroll(editor, attempt = 0) {
 
     if (scrollDelta < 48) {
       if (attempt < 1) {
-        window.setTimeout(() => stabilizeEditorTapScroll(editor, attempt + 1), 60);
+        window.setTimeout(() => stabilizeEditorTapScroll(editor, attempt + 1, snapshot), 60);
         return;
       }
       uiState.editorTapScroll = null;
@@ -6828,7 +6830,7 @@ function stabilizeEditorTapScroll(editor, attempt = 0) {
     }
 
     if (attempt < 4) {
-      window.setTimeout(() => stabilizeEditorTapScroll(editor, attempt + 1), 60);
+      window.setTimeout(() => stabilizeEditorTapScroll(editor, attempt + 1, snapshot), 60);
     } else {
       uiState.editorTapScroll = null;
     }
