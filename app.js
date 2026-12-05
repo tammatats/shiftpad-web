@@ -45,7 +45,7 @@ const SHORT_NOTE_SCROLL_STALL_FRAMES = 3;
 const SHORT_NOTE_SCROLL_SETTLE_DURATION_MS = 260;
 const NOTE_DOCUMENT_CLIENT_ID_KEY = "shiftpad-note-client-id-v1";
 const CLOUD_OUTBOX_NAMESPACE = "shiftpad-cloud-outbox-v1";
-const APP_BUILD = "2026-12-05-deep-note-toolbar.2";
+const APP_BUILD = "2026-12-05-keyboard-opening";
 window.SHIFTPAD_APP_BUILD = APP_BUILD;
 const IS_LOCAL_E2E = ["127.0.0.1", "localhost"].includes(window.location.hostname) && new URLSearchParams(window.location.search).get("e2e") === "1";
 const WORKSPACE_KEYS = ["shift", "day"];
@@ -440,8 +440,17 @@ function initMobileViewportDock() {
   };
 
   requestViewportOffsetUpdate();
-  window.visualViewport?.addEventListener("resize", requestViewportOffsetUpdate);
-  window.visualViewport?.addEventListener("scroll", requestViewportOffsetUpdate);
+  // Safari can paint the keyboard before the queued viewport and dock frames.
+  // Apply the current geometry during focus, resize and pan, before returning
+  // to WebKit. Keep the frame loop for later compositor adjustments.
+  const syncEditingViewport = () => {
+    if (isLikelyIphoneDevice() && document.activeElement?.id === "notepad-editor") {
+      positionMobileTagDock();
+    }
+    requestViewportOffsetUpdate();
+  };
+  window.visualViewport?.addEventListener("resize", syncEditingViewport);
+  window.visualViewport?.addEventListener("scroll", syncEditingViewport);
   window.addEventListener("scroll", requestViewportOffsetUpdate, { passive: true });
   bindShortNoteScrollGestures();
   window.addEventListener(
@@ -457,7 +466,7 @@ function initMobileViewportDock() {
     },
     { passive: true }
   );
-  window.addEventListener("focusin", requestViewportOffsetUpdate);
+  window.addEventListener("focusin", syncEditingViewport);
   window.addEventListener("focusout", () => {
     scheduleKeyboardHiddenViewportSettle();
   });
@@ -6140,7 +6149,7 @@ function positionMobileTagDock() {
     const heightLoss = window.innerHeight - visualHeight;
     const editorActive = document.activeElement?.id === "notepad-editor";
     const zoomed = (viewport?.scale || 1) > 1.01;
-    const keyboardOrZoom = (editorActive && heightLoss > 120) || zoomed;
+    const keyboardOrZoom = (editorActive && heightLoss > 1) || zoomed;
     const root = document.documentElement;
     const needsAccessoryClearance = !keyboardOrZoom && isStandaloneApp() && editorActive;
     // The dock is anchored to this untransformed fixed container. If Safari

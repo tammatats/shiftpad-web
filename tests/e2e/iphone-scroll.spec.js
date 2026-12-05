@@ -281,3 +281,31 @@ test("deep iPhone edit keeps Bed and More I/O reachable above the native keyboar
   expect(Math.abs((await ioLine.boundingBox()).y - beforeMenu.top)).toBeLessThan(45);
   await page.screenshot({ path: info.outputPath("deep-io.png"), scale: "css" });
 });
+
+for (const standalone of [false, true]) {
+  test(`iPhone ${standalone ? "home screen" : "Safari"} keeps Tags visible on the first keyboard frame`, async ({ page }) => {
+    const gaps = await page.evaluate(standalone => {
+      Object.defineProperty(navigator, "standalone", { value: standalone });
+      const editor = document.querySelector("#notepad-editor");
+      const toolbar = document.querySelector(".mobile-editor-toolbar");
+      window.testViewport.height = innerHeight - 64;
+      editor.focus({ preventScroll: true });
+      // Sample synchronously, before any animation-frame retries can repair the dock.
+      const bottomGap = () => visualViewport.offsetTop + visualViewport.height - toolbar.getBoundingClientRect().bottom;
+      const samples = [bottomGap()];
+      for (const [loss, pan, event] of [[90, 0, "resize"], [322, 0, "resize"], [322, 116, "scroll"]]) {
+        window.testViewport.height = innerHeight - loss;
+        window.testViewport.offsetTop = pan;
+        // A real visual viewport reports pageTop = scrollY + offsetTop.
+        Object.defineProperty(visualViewport, "pageTop", { configurable: true, get: () => scrollY + visualViewport.offsetTop });
+        visualViewport.dispatchEvent(new Event(event));
+        samples.push(bottomGap());
+      }
+      return samples;
+    }, standalone);
+    for (const gap of gaps) {
+      expect(gap).toBeGreaterThanOrEqual(standalone ? 44 : 0);
+      expect(gap).toBeLessThan(standalone ? 90 : 45);
+    }
+  });
+}
