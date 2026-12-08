@@ -1,4 +1,4 @@
-const CACHE_NAME = "shiftpad-shell-v86";
+const CACHE_NAME = "shiftpad-shell-v87";
 const SHELL_ASSETS = [
   "/",
   "/index.html",

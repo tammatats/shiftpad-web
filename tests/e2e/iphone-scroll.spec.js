@@ -380,3 +380,147 @@ for (const height of [337, 474]) {
     await expect(line.locator("[data-tag=io]")).toHaveCount(1);
   });
 }
+
+async function openKeyboard(page, height) {
+  await page.evaluate(height => {
+    window.testViewport.height = height;
+    visualViewport.dispatchEvent(new Event("resize"));
+  }, height);
+  await expect.poll(() => page.evaluate(() => uiState.editorVisibleHeight)).toBe(height);
+}
+
+// Act, then watch every frame of the caret settle period. Opposing corrections
+// can end on a good frame, so the final position alone cannot detect them.
+async function actAndWatch(page, action) {
+  await page.evaluate(() => {
+    const watch = window.caretWatch = { on: true, scrolls: [] };
+    const sample = () => {
+      if (!watch.on) return;
+      watch.scrolls.push(scrollY);
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  await action();
+  await page.waitForTimeout(550);
+  return page.evaluate(() => {
+    window.caretWatch.on = false;
+    const moves = window.caretWatch.scrolls.map((y, i, all) => i ? Math.sign(Math.round(y - all[i - 1])) : 0).filter(Boolean);
+    // Independent of the app's caret measurement: insert, measure and remove a marker.
+    const selection = getSelection();
+    const saved = selection.getRangeAt(0).cloneRange();
+    const marker = document.createElement("span");
+    marker.textContent = "​";
+    selection.getRangeAt(0).cloneRange().insertNode(marker);
+    const caret = marker.getBoundingClientRect();
+    marker.remove();
+    selection.removeAllRanges();
+    selection.addRange(saved);
+    return {
+      reversals: moves.filter((move, i) => i && move !== moves[i - 1]).length,
+      belowHeader: caret.top - document.querySelector(".top-control-stack").getBoundingClientRect().bottom,
+      aboveToolbar: document.querySelector(".mobile-editor-toolbar").getBoundingClientRect().top - caret.bottom
+    };
+  });
+}
+
+function dragNote(page, distance) {
+  return page.locator("#notepad-editor").evaluate((el, distance) => {
+    for (const [type, y] of [["pointerdown", 230], ["pointermove", 330], ["pointercancel", 330]]) {
+      el.children[47].dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "touch", clientX: 40, clientY: y }));
+    }
+    scrollBy(0, distance);
+  }, distance);
+}
+
+const wrapped = "Synthetic entry with enough words to wrap over many rows on a phone. ".repeat(6);
+const expectSettled = result => {
+  expect(result.reversals).toBeLessThanOrEqual(1);
+  expect(result.belowHeader).toBeGreaterThanOrEqual(0);
+  expect(result.aboveToolbar).toBeGreaterThanOrEqual(0);
+};
+
+for (const height of [337, 380, 474]) {
+  test(`wrapped note keeps the caret row through Bed 72, More and I/O at ${height}px`, async ({ page }, info) => {
+    const editor = page.locator("#notepad-editor");
+    const line = editor.locator(":scope > div").nth(47);
+    await line.evaluate((el, text) => {
+      el.textContent = text;
+      el.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      scrollBy(0, el.getBoundingClientRect().top - 240);
+    }, wrapped);
+    await line.tap({ position: { x: 41, y: 10 } });
+    await openKeyboard(page, height);
+    await page.locator("[data-mobile-direct-tag=bed]").tap();
+    await page.keyboard.type("72");
+    expectSettled(await actAndWatch(page, () => page.keyboard.press("Enter")));
+    await expect(editor.locator("[data-tag=bed]")).toHaveText("Bed 72");
+    const bookmark = () => page.evaluate(() => createEditorSelectionBookmark(
+      document.querySelector("#notepad-editor"), getSelection().getRangeAt(0)
+    ));
+    const more = page.locator("[data-mobile-tag-toggle]");
+    for (const distance of [-400, 400]) {
+      const original = await bookmark();
+      await dragNote(page, distance);
+      expectSettled(await actAndWatch(page, () => more.tap()));
+      await expect(more).toHaveAttribute("aria-expanded", "true");
+      expect(await bookmark()).toEqual(original);
+      if (distance < 0) await more.tap();
+    }
+    await page.screenshot({ path: info.outputPath("wrapped-more.png"), scale: "css" });
+    expectSettled(await actAndWatch(page, () => page.locator("[data-mobile-tag=io]").tap()));
+    await page.keyboard.type("synthetic output");
+    await expect(editor).toBeFocused();
+    await expect(editor.locator(":scope > div").filter({ has: page.locator("[data-tag=io]") })).toContainText("synthetic output");
+    await page.screenshot({ path: info.outputPath("wrapped-io.png"), scale: "css" });
+  });
+
+  test(`More reveals the end of a wrapped line without bouncing at ${height}px`, async ({ page }) => {
+    const line = page.locator("#notepad-editor > div").nth(47);
+    await line.evaluate((el, text) => {
+      el.textContent = text;
+      el.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      scrollBy(0, el.getBoundingClientRect().top - 240);
+    }, wrapped);
+    await line.tap({ position: { x: 41, y: 10 } });
+    await openKeyboard(page, height);
+    // Between nodes WebKit gives a collapsed range no rectangle of its own.
+    await page.evaluate(() => {
+      const range = document.createRange();
+      const el = document.querySelector("#notepad-editor").children[47];
+      range.setStart(el, el.childNodes.length);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    });
+    await page.waitForTimeout(100);
+    await dragNote(page, -400);
+    expectSettled(await actAndWatch(page, () => page.locator("[data-mobile-tag-toggle]").tap()));
+  });
+}
+
+test("iPhone tag choice stays inside a panned keyboard viewport", async ({ page }, info) => {
+  const editor = page.locator("#notepad-editor");
+  const line = editor.locator(":scope > div").nth(47);
+  await line.evaluate(el => scrollBy(0, el.getBoundingClientRect().top - 240));
+  await line.tap({ position: { x: 41, y: 10 } });
+  await openKeyboard(page, 337);
+  const more = page.locator("[data-mobile-tag-toggle]");
+  await more.tap();
+  await page.locator("[data-mobile-tag=io]").tap();
+  await more.tap();
+  await page.locator("[data-mobile-tag=io]").tap();
+  const card = page.locator(".tag-choice-card");
+  await expect(card).toBeVisible();
+  for (const pan of [0, 116, 178, 40]) {
+    const box = await card.evaluate((el, pan) => {
+      window.testViewport.offsetTop = pan;
+      visualViewport.dispatchEvent(new Event("scroll"));
+      const rect = el.getBoundingClientRect();
+      const toolbar = document.querySelector(".mobile-editor-toolbar").getBoundingClientRect();
+      return { top: rect.top - pan, gap: toolbar.top - rect.bottom };
+    }, pan);
+    expect(box.top).toBeGreaterThanOrEqual(0);
+    expect(box.gap).toBeGreaterThanOrEqual(0);
+  }
+  await page.screenshot({ path: info.outputPath("panned-choice.png"), scale: "css" });
+});

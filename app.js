@@ -45,7 +45,7 @@ const SHORT_NOTE_SCROLL_STALL_FRAMES = 3;
 const SHORT_NOTE_SCROLL_SETTLE_DURATION_MS = 260;
 const NOTE_DOCUMENT_CLIENT_ID_KEY = "shiftpad-note-client-id-v1";
 const CLOUD_OUTBOX_NAMESPACE = "shiftpad-cloud-outbox-v1";
-const APP_BUILD = "2026-12-05-keyboard-pan.2";
+const APP_BUILD = "2026-12-08-caret-rows";
 window.SHIFTPAD_APP_BUILD = APP_BUILD;
 const IS_LOCAL_E2E = ["127.0.0.1", "localhost"].includes(window.location.hostname) && new URLSearchParams(window.location.search).get("e2e") === "1";
 const WORKSPACE_KEYS = ["shift", "day"];
@@ -6053,6 +6053,7 @@ function syncMobileTagDock() {
     uiState.mobileTagsOpen = false;
     clearPendingTagChoice();
     document.documentElement.style.removeProperty("--iphone-accessory-clearance");
+    document.documentElement.style.removeProperty("--iphone-visual-pan");
   }
   dock.classList.toggle("iphone-tag-dock", isLikelyIphoneDevice());
   const isOpen = shouldShow && uiState.mobileTagsOpen;
@@ -6158,7 +6159,10 @@ function positionMobileTagDock() {
     // The dock is anchored to this untransformed fixed container. If Safari
     // already lifted it, applying the full keyboard height would lift it twice.
     let offset = 0;
-    if (keyboardOrZoom && !zoomed && editorActive) {
+    const documentKeyboard = keyboardOrZoom && !zoomed && editorActive;
+    // Fixed popups stay with the layout viewport while Safari pans above the keyboard.
+    setDockStyleValue(root, "--iphone-visual-pan", `${documentKeyboard ? visualTop : 0}px`);
+    if (documentKeyboard) {
       // A fixed layer can lag behind the page while iOS pans to the caret.
       // Anchor the editing toolbar in document coordinates for this keyboard
       // session, with room for the native input assistant in front of the keys.
@@ -7125,7 +7129,7 @@ function keepEditorCaretVisible(editor, { reason = "input", force = false } = {}
   if (!selection?.rangeCount || !isNodeInsideEditor(editor, selection.anchorNode)) return;
   if (compact && (!selection.isCollapsed || document.activeElement !== editor || uiState.editorTapScroll?.moved)) return;
   const rect = compact
-    ? Array.from(selection.getRangeAt(0).getClientRects()).find(item => item.height) || getCurrentEditorLine()?.getBoundingClientRect()
+    ? getPassiveCaretRect(selection.getRangeAt(0)) || getCurrentEditorLine()?.getBoundingClientRect()
     : getCaretRect() || getCurrentEditorLine()?.getBoundingClientRect();
   if (!rect) return;
   const viewportTop = compact ? Math.max(0, viewport?.offsetTop || 0) : 0;
@@ -7142,12 +7146,17 @@ function keepEditorCaretVisible(editor, { reason = "input", force = false } = {}
   const preferredPadding = force ? 8 : 18;
   // On a short keyboard viewport, extra padding at one edge can push the
   // caret past the other edge and trigger a correction in the opposite direction.
-  const padding = compact ? Math.min(preferredPadding, Math.max(0, visibleBottom - visibleTop - rect.height)) : preferredPadding;
+  // Half the slack centers it, so fractional positions cannot cross either edge.
+  const padding = compact ? Math.min(preferredPadding, Math.max(0, visibleBottom - visibleTop - rect.height) / 2) : preferredPadding;
   const topOverflow = visibleTop - rect.top;
   const bottomOverflow = rect.bottom - visibleBottom;
   let nextScrollTop = null;
 
-  if (bottomOverflow > deadZone) {
+  if (compact && rect.height > visibleBottom - visibleTop) {
+    // Both edges cannot fit. Settle on the top edge instead of alternating
+    // between a top and a bottom correction on every frame.
+    if (reason !== "post-tap-pan" || bottomOverflow > 0) nextScrollTop = Math.max(0, window.scrollY - topOverflow);
+  } else if (bottomOverflow > deadZone) {
     nextScrollTop = Math.max(0, window.scrollY + bottomOverflow + padding);
   } else if (reason !== "post-tap-pan" && topOverflow > deadZone) {
     nextScrollTop = Math.max(0, window.scrollY - topOverflow - padding);
@@ -7172,6 +7181,28 @@ function keepEditorCaretVisible(editor, { reason = "input", force = false } = {}
   });
   if (toolbar && toolbar.closest('[data-mobile-tag-mode="document-keyboard"]')) positionMobileTagDock();
   appendViewportDebugLog(`caret-auto-scroll:${reason}`, "keepEditorCaretVisible");
+}
+
+// Measure a collapsed caret without touching the DOM or selection, which can
+// disturb the iOS keyboard. WebKit reports no rectangle for a caret between
+// nodes, such as after a confirmed tag; the enclosing line may wrap past the
+// keyboard, so use the content beside the caret instead.
+function getPassiveCaretRect(range) {
+  const visible = target => Array.from(target.getClientRects()).filter(item => item.height);
+  const native = visible(range)[0];
+  if (native) return native;
+
+  const line = getCurrentEditorLine();
+  const { startContainer, startOffset } = range;
+  if (!line?.contains(startContainer)) return null;
+  const before = document.createRange();
+  before.setStart(line, 0);
+  before.setEnd(startContainer, startOffset);
+  const after = document.createRange();
+  after.setStart(startContainer, startOffset);
+  after.setEnd(line, line.childNodes.length);
+  const startsRow = startContainer.childNodes[startOffset - 1]?.nodeName === "BR";
+  return (!startsRow && visible(before).at(-1)) || visible(after)[0] || null;
 }
 
 function getCaretRect() {
