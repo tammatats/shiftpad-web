@@ -45,7 +45,7 @@ const SHORT_NOTE_SCROLL_STALL_FRAMES = 3;
 const SHORT_NOTE_SCROLL_SETTLE_DURATION_MS = 260;
 const NOTE_DOCUMENT_CLIENT_ID_KEY = "shiftpad-note-client-id-v1";
 const CLOUD_OUTBOX_NAMESPACE = "shiftpad-cloud-outbox-v1";
-const APP_BUILD = "2026-12-12-iphone-tap";
+const APP_BUILD = "2026-12-12-iphone-tap.2";
 window.SHIFTPAD_APP_BUILD = APP_BUILD;
 const IS_LOCAL_E2E = ["127.0.0.1", "localhost"].includes(window.location.hostname) && new URLSearchParams(window.location.search).get("e2e") === "1";
 const WORKSPACE_KEYS = ["shift", "day"];
@@ -6164,8 +6164,15 @@ function queueMobileTagDockPosition() {
     const height = window.visualViewport?.height || window.innerHeight;
     const previousHeight = uiState.editorVisibleHeight;
     uiState.editorVisibleHeight = editor?.id === "notepad-editor" ? height : null;
-    if (uiState.editorVisibleHeight !== null && previousHeight !== null && height < previousHeight) {
-      keepEditorCaretVisible(editor, { reason: "keyboard-opening", force: true });
+    if (uiState.editorVisibleHeight !== null) {
+      if (previousHeight !== null && height < previousHeight) {
+        keepEditorCaretVisible(editor, { reason: "keyboard-opening", force: true });
+      } else if (previousHeight === null && isLikelyIphoneDevice() && window.innerHeight - height > 1 &&
+                 (window.visualViewport?.scale || 1) <= 1.01) {
+        // iOS can finish shrinking the viewport before the first focused frame.
+        // Only lift a covered row. Safari may still have its default caret at the top.
+        keepEditorCaretVisible(editor, { reason: "post-tap-pan", force: true });
+      }
     }
     const pageTop = window.visualViewport?.pageTop ?? window.scrollY;
     if (editor?.id === "notepad-editor" && performance.now() < uiState.iphoneCaretSettleUntil &&

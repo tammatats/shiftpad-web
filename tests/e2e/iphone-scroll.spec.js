@@ -591,3 +591,25 @@ test("Mirroring cannot turn the first note tap into a Bed press during a pan", a
   await expect(editor.locator("[data-tag=bed]")).toHaveCount(1);
   await expect(editor).toBeFocused();
 });
+
+test("a keyboard already open on the first focused frame reveals the tapped row", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const editor = document.querySelector("#notepad-editor");
+    const line = editor.children[47];
+    scrollBy(0, line.getBoundingClientRect().top - 350);
+    await new Promise(requestAnimationFrame);
+    // Safari can finish resizing before any focused frame or delayed click.
+    editor.focus({ preventScroll: true });
+    getSelection().collapse(line.firstChild, 7);
+    window.testViewport.height = 474;
+    visualViewport.dispatchEvent(new Event("resize"));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const range = getSelection().getRangeAt(0);
+    return {
+      gap: document.querySelector(".mobile-editor-toolbar").getBoundingClientRect().top - range.getBoundingClientRect().bottom,
+      same: range.startContainer === line.firstChild && range.startOffset === 7
+    };
+  });
+  expect(result.same).toBe(true);
+  expect(result.gap).toBeGreaterThanOrEqual(14);
+});
