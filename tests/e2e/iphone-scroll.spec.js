@@ -524,3 +524,70 @@ test("iPhone tag choice stays inside a panned keyboard viewport", async ({ page 
   }
   await page.screenshot({ path: info.outputPath("panned-choice.png"), scale: "css" });
 });
+
+test("a delayed iPhone click cannot rewind the first character before Bed and I/O", async ({ page }) => {
+  const line = page.locator("#notepad-editor > div").nth(47);
+  await line.evaluate(el => {
+    scrollBy(0, el.getBoundingClientRect().top - 280);
+    el.parentElement.focus({ preventScroll: true });
+    getSelection().collapse(el.firstChild, 7);
+    for (const type of ["pointerdown", "pointerup"]) {
+      el.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "touch" }));
+    }
+    // Mirrored Safari sent input at offset 8, then hit-tested the original
+    // tap at offset 7 again before dispatching its delayed click.
+    document.execCommand("insertText", false, "x");
+    getSelection().collapse(el.firstChild, 7);
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+  const offset = () => line.evaluate(el => {
+    const prefix = document.createRange();
+    prefix.setStart(el, 0);
+    prefix.setEnd(getSelection().anchorNode, getSelection().anchorOffset);
+    return prefix.toString().length;
+  });
+  expect(await offset()).toBe(8);
+  await page.locator("[data-mobile-direct-tag=bed]").tap();
+  await page.keyboard.type("72");
+  await page.keyboard.press("Enter");
+  await page.locator("[data-mobile-tag-toggle]").tap();
+  await page.locator("[data-mobile-tag=io]").tap();
+  await page.keyboard.type("50");
+  const edited = page.locator("#notepad-editor > div").filter({ has: page.locator("[data-tag=io]") });
+  await expect(edited).toHaveText(/Sample x.*50note line 48/);
+  await edited.tap({ position: { x: 3, y: 10 } });
+  await page.keyboard.type("Z");
+  await expect(edited).toHaveText(/^ZSample/);
+});
+
+test("Mirroring cannot turn the first note tap into a Bed press during a pan", async ({ page }) => {
+  const editor = page.locator("#notepad-editor");
+  const prevented = await editor.evaluate(el => {
+    const line = el.children[47];
+    scrollBy(0, line.getBoundingClientRect().top - 350);
+    const offscreen = new PointerEvent("pointerdown", {
+      pointerType: "mouse", clientX: -1, clientY: -scrollY - 1, bubbles: true, cancelable: true
+    });
+    document.documentElement.dispatchEvent(offscreen);
+    for (const type of ["pointerdown", "pointerup"]) {
+      line.dispatchEvent(new PointerEvent(type, { pointerType: "touch", bubbles: true }));
+    }
+    el.focus({ preventScroll: true });
+    getSelection().collapse(line.firstChild, 7);
+    document.dispatchEvent(new Event("selectionchange"));
+    getSelection().collapse(document.querySelector(".top-control-stack"), 0);
+    document.dispatchEvent(new Event("selectionchange"));
+    const restored = getSelection().anchorNode === line.firstChild && getSelection().anchorOffset === 7;
+    scrollBy(0, -412);
+    const bed = document.querySelector("[data-mobile-direct-tag=bed]");
+    for (const type of ["mousedown", "click"]) {
+      bed.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail: 1 }));
+    }
+    return { offscreen: offscreen.defaultPrevented, restored };
+  });
+  expect(prevented).toEqual({ offscreen: true, restored: true });
+  await expect(editor.locator("[data-tag=bed]")).toHaveCount(0);
+  await page.locator("[data-mobile-direct-tag=bed]").tap();
+  await expect(editor.locator("[data-tag=bed]")).toHaveCount(1);
+  await expect(editor).toBeFocused();
+});

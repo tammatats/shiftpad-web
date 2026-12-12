@@ -45,7 +45,7 @@ const SHORT_NOTE_SCROLL_STALL_FRAMES = 3;
 const SHORT_NOTE_SCROLL_SETTLE_DURATION_MS = 260;
 const NOTE_DOCUMENT_CLIENT_ID_KEY = "shiftpad-note-client-id-v1";
 const CLOUD_OUTBOX_NAMESPACE = "shiftpad-cloud-outbox-v1";
-const APP_BUILD = "2026-12-08-caret-rows";
+const APP_BUILD = "2026-12-12-iphone-tap";
 window.SHIFTPAD_APP_BUILD = APP_BUILD;
 const IS_LOCAL_E2E = ["127.0.0.1", "localhost"].includes(window.location.hostname) && new URLSearchParams(window.location.search).get("e2e") === "1";
 const WORKSPACE_KEYS = ["shift", "day"];
@@ -1320,18 +1320,7 @@ function bindEvents() {
     }
   });
 
-  // Mirroring sends an off-screen mouse press to <html> just before the
-  // real touch. Its default action blurs the editor and pans the whole note.
-  if (isLikelyIphoneDevice()) {
-    const ignoreOffscreenMousePress = event => {
-      if (event.target === document.documentElement && event.clientX < 0 && event.clientY < 0 &&
-          (!event.pointerType || event.pointerType === "mouse") && document.activeElement?.id === "notepad-editor") {
-        event.preventDefault();
-      }
-    };
-    document.addEventListener("pointerdown", ignoreOffscreenMousePress, true);
-    document.addEventListener("mousedown", ignoreOffscreenMousePress, true);
-  }
+  if (isLikelyIphoneDevice()) bindIphoneEditorTapEvents();
 
   let mobileTagTouchStart = null;
   const cancelMobileTagPress = () => {
@@ -5857,6 +5846,81 @@ function clampDelay(value, fallback = 0) {
   const number = Number(value);
   if (!Number.isFinite(number)) return fallback;
   return Math.max(-720, Math.min(720, Math.round(number)));
+}
+
+function bindIphoneEditorTapEvents() {
+  // Safari can deliver the first keystroke between pointerup and click,
+  // then hit-test the old tap again. Protect only that tap's text insertion.
+  let pendingTap = null;
+  let lastOffscreenPress = -Infinity;
+  const clearTap = () => { pendingTap = null; };
+  document.addEventListener("pointerdown", clearTap, true);
+  window.addEventListener("blur", clearTap);
+  refs.editorRoot.addEventListener("pointerup", event => {
+    const editor = getEditorFromEventTarget(event.target);
+    if (event.pointerType !== "touch" || !editor || uiState.editorTapScroll?.moved || event.target.closest(".tag-token")) return;
+    const tap = { editor, mirrored: performance.now() - lastOffscreenPress < 350 };
+    pendingTap = tap;
+    window.setTimeout(() => { if (pendingTap === tap) clearTap(); }, 250);
+  });
+  // Mirroring sometimes selects page text outside the focused editor just
+  // after focusin. Restore only this tap's caret, before the first key arrives.
+  const protectMirroredCaret = () => {
+    const tap = pendingTap;
+    if (!tap?.mirrored || tap.editor !== document.activeElement || uiState.editorCompositionActive) return;
+    const selection = window.getSelection();
+    if (tap.editor.contains(selection?.anchorNode)) {
+      tap.range = selection.isCollapsed ? selection.getRangeAt(0).cloneRange() : null;
+    } else if (selection && tap.range && tap.editor.contains(tap.range.startContainer)) {
+      selection.removeAllRanges();
+      selection.addRange(tap.range.cloneRange());
+    }
+  };
+  refs.editorRoot.addEventListener("focusin", protectMirroredCaret);
+  document.addEventListener("selectionchange", protectMirroredCaret);
+  refs.editorRoot.addEventListener("keydown", protectMirroredCaret, true);
+  refs.editorRoot.addEventListener("input", event => {
+    if (!pendingTap || getEditorFromEventTarget(event.target) !== pendingTap.editor) return;
+    const selection = window.getSelection();
+    if (event.isComposing || event.inputType !== "insertText" || !selection?.isCollapsed ||
+        !pendingTap.editor.contains(selection.anchorNode)) return clearTap();
+    pendingTap.node = selection.anchorNode;
+    pendingTap.offset = selection.anchorOffset;
+  });
+  // Safari can pan between touchend and its compatibility mouse events.
+  // A tap released on text must never turn into a toolbar action. A real
+  // second press clears pendingTap, and keyboard clicks have detail zero.
+  const ignoreRetargetedPress = event => {
+    if (!pendingTap || !event.detail) return;
+    if (event.type === "click") clearTap();
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  refs.mobileTagRoot?.addEventListener("mousedown", ignoreRetargetedPress, true);
+  refs.mobileTagRoot?.addEventListener("click", ignoreRetargetedPress, true);
+  refs.editorRoot.addEventListener("click", event => {
+    const tap = pendingTap;
+    clearTap();
+    const selection = window.getSelection();
+    if (!tap?.node || document.activeElement !== tap.editor || !selection?.isCollapsed ||
+        getEditorFromEventTarget(event.target) !== tap.editor || selection.anchorNode !== tap.node ||
+        selection.anchorOffset >= tap.offset || tap.node.nodeType !== Node.TEXT_NODE ||
+        tap.offset > tap.node.length || uiState.editorCompositionActive) return;
+    selection.collapse(tap.node, tap.offset);
+  }, true);
+
+  // Mirroring sends a negative-coordinate mouse press to <html> before
+  // the real touch, even before focus. It can select the header and pan
+  // a deep note hundreds of pixels before Safari dispatches the click.
+  const ignoreOffscreenMousePress = event => {
+    if (event.target === document.documentElement && event.clientX < 0 && event.clientY < 0 &&
+        (!event.pointerType || event.pointerType === "mouse")) {
+      lastOffscreenPress = performance.now();
+      event.preventDefault();
+    }
+  };
+  document.addEventListener("pointerdown", ignoreOffscreenMousePress, true);
+  document.addEventListener("mousedown", ignoreOffscreenMousePress, true);
 }
 
 function focusEditorFromTap(editor, target) {
