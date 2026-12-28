@@ -45,7 +45,7 @@ const SHORT_NOTE_SCROLL_STALL_FRAMES = 3;
 const SHORT_NOTE_SCROLL_SETTLE_DURATION_MS = 260;
 const NOTE_DOCUMENT_CLIENT_ID_KEY = "shiftpad-note-client-id-v1";
 const CLOUD_OUTBOX_NAMESPACE = "shiftpad-cloud-outbox-v1";
-const APP_BUILD = "2026-12-28-iphone-tags.2";
+const APP_BUILD = "2026-12-28-iphone-row.1";
 window.SHIFTPAD_APP_BUILD = APP_BUILD;
 const IS_LOCAL_E2E = ["127.0.0.1", "localhost"].includes(window.location.hostname) && new URLSearchParams(window.location.search).get("e2e") === "1";
 const WORKSPACE_KEYS = ["shift", "day"];
@@ -7228,7 +7228,7 @@ function keepEditorCaretVisible(editor, { reason = "input", force = false } = {}
       desktopTags?.getBoundingClientRect().bottom || 0) + 12;
   const toolbar = compact && refs.mobileTagRoot?.querySelector(".mobile-tag-dock.is-visible .mobile-editor-toolbar");
   const visibleBottom = compact
-    ? Math.min(viewportTop + viewportHeight, toolbar ? toolbar.getBoundingClientRect().top : Infinity) - 14
+    ? Math.min(viewportTop + viewportHeight, toolbar ? getMobileToolbarTop(toolbar) : Infinity) - 14
     : viewportTop + viewportHeight - 24;
   const deadZone = force || compact ? 0 : 32;
   const preferredPadding = force ? 8 : 18;
@@ -7269,6 +7269,18 @@ function keepEditorCaretVisible(editor, { reason = "input", force = false } = {}
   });
   if (toolbar && toolbar.closest('[data-mobile-tag-mode="document-keyboard"]')) positionMobileTagDock();
   appendViewportDebugLog(`caret-auto-scroll:${reason}`, "keepEditorCaretVisible");
+}
+
+// When Safari resizes the page for the keyboard, a fixed toolbar's rectangle
+// stays at its old position for several frames. Measuring it then leaves the
+// tapped row behind the toolbar, so use the resting place it is heading for.
+function getMobileToolbarTop(toolbar) {
+  const measured = toolbar.getBoundingClientRect();
+  const dock = toolbar.closest("[data-mobile-tag-dock]");
+  if (!["native-fixed", "input-accessory"].includes(dock?.dataset.mobileTagMode)) return measured.top;
+  const bottom = Number.parseFloat(getComputedStyle(dock).bottom) || 0;
+  const lift = Number.parseFloat(dock.style.getPropertyValue("--mobile-tag-y")) || 0;
+  return window.innerHeight - bottom - measured.height + lift;
 }
 
 // Measure a collapsed caret without touching the DOM or selection, which can
