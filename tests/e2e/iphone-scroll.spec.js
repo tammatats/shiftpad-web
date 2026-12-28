@@ -724,3 +724,135 @@ for (const height of [337, 474]) {
     await expect(edited).toContainText("50" + wrapped.slice(offset, offset + 8));
   });
 }
+
+test("a cancelled iPhone tag press closes the menu only when editing has ended", async ({ page }, info) => {
+  const editor = page.locator("#notepad-editor");
+  const dock = page.locator("[data-mobile-tag-dock]");
+  const more = page.locator("[data-mobile-tag-toggle]");
+  const io = page.locator("[data-mobile-tag=io]");
+  await editor.evaluate(el => {
+    const line = el.children[47];
+    scrollBy(0, line.getBoundingClientRect().top - 310);
+    el.focus({ preventScroll: true });
+    getSelection().collapse(line.firstChild, 7);
+  });
+  await openKeyboard(page, 474);
+  await more.tap();
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+
+  // Swiping the tag row while still editing must leave the menu usable.
+  await io.dispatchEvent("pointerdown", { pointerType: "touch", button: 0 });
+  await io.dispatchEvent("pointercancel", { pointerType: "touch" });
+  await expect(editor).toBeFocused();
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+
+  await io.dispatchEvent("pointerdown", { pointerType: "touch", button: 0 });
+  await editor.evaluate(el => el.blur());
+  // Outlast the focusout timer, which keeps the menu open for this press.
+  await page.waitForTimeout(110);
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  await io.dispatchEvent("pointercancel", { pointerType: "touch" });
+  await page.evaluate(() => {
+    window.testViewport.height = innerHeight;
+    visualViewport.dispatchEvent(new Event("resize"));
+  });
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await expect(dock).toHaveAttribute("data-mobile-tag-mode", "native-fixed");
+  await expect(editor.locator("[data-tag=io]")).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("cancelled-press.png"), scale: "css" });
+
+  // With no editing session, a cancelled swipe keeps the menu the user opened.
+  await more.tap();
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  await io.dispatchEvent("pointerdown", { pointerType: "touch", button: 0 });
+  await io.dispatchEvent("pointercancel", { pointerType: "touch" });
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+});
+
+// iOS 27 Safari shrinks innerHeight together with the visual viewport, so the
+// toolbar stays native-fixed instead of using the document-keyboard mode above.
+for (const { name, top } of [{ name: "far below", top: 500 }, { name: "just inside", top: 340 }]) {
+  test(`a slow page-resizing keyboard reveals a tapped row ${name} its top edge`, async ({ page }) => {
+    const height = 384;
+    await page.locator("#notepad-editor").evaluate((editor, { height, top }) => {
+      const line = editor.children[47];
+      const fullHeight = innerHeight;
+      scrollBy(0, line.getBoundingClientRect().top - top);
+      window.rowStart = scrollY;
+      editor.focus({ preventScroll: true });
+      getSelection().collapse(line.firstChild, 7);
+      line.click();
+      addEventListener("resize", () => {
+        // Simulator Safari kept the old fixed rectangle for 50-150ms.
+        const root = document.querySelector("#mobile-tag-root");
+        root.style.bottom = `${height - fullHeight}px`;
+        window.testViewport.height = height;
+        visualViewport.dispatchEvent(new Event("resize"));
+        setTimeout(() => {
+          window.rowSettled = scrollY;
+          root.style.bottom = "";
+        }, 150);
+      }, { once: true, capture: true });
+    }, { height, top });
+    // A cold keyboard arrives after the 400ms post-tap settle period.
+    await page.waitForTimeout(700);
+    await page.setViewportSize({ width: page.viewportSize().width, height });
+    await page.waitForFunction(() => window.rowSettled !== undefined);
+    await page.waitForTimeout(500);
+    const result = await page.evaluate(height => {
+      const toolbar = document.querySelector(".mobile-editor-toolbar");
+      const caret = getSelection().getRangeAt(0).getBoundingClientRect();
+      const bar = toolbar.getBoundingClientRect();
+      return {
+        mode: toolbar.closest("[data-mobile-tag-dock]").dataset.mobileTagMode,
+        gap: bar.top - caret.bottom,
+        keyboardGap: height - bar.bottom,
+        moved: scrollY - window.rowStart,
+        lateMove: scrollY - window.rowSettled
+      };
+    }, height);
+    expect(result.mode).toBe("native-fixed");
+    expect(result.gap).toBeGreaterThanOrEqual(14);
+    expect(result.keyboardGap).toBeGreaterThanOrEqual(0);
+    expect(result.moved).toBeGreaterThan(0);
+    expect(result.lateMove).toBe(0);
+  });
+}
+
+test("a page-resizing keyboard keeps the caret row through Bed 72, More and I/O", async ({ page }, info) => {
+  const editor = page.locator("#notepad-editor");
+  const line = editor.locator(":scope > div").nth(47);
+  await line.evaluate((el, text) => {
+    el.textContent = text;
+    el.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    scrollBy(0, el.getBoundingClientRect().top - 420);
+  }, wrapped);
+  await line.tap({ position: { x: 41, y: 60 } });
+  await page.setViewportSize({ width: page.viewportSize().width, height: 384 });
+  await openKeyboard(page, 384);
+  const dock = page.locator("[data-mobile-tag-dock]");
+  await expect(dock).toHaveAttribute("data-mobile-tag-mode", "native-fixed");
+  // This Safari reserves its own space for the keyboard controls, so the
+  // toolbar only has to stay inside the page rather than 44px above it.
+  const expectVisible = result => {
+    expect(result.minKeyboardGap).toBeGreaterThanOrEqual(0);
+    expect(result.reversals).toBeLessThanOrEqual(1);
+    expect(result.belowHeader).toBeGreaterThanOrEqual(0);
+    expect(result.aboveToolbar).toBeGreaterThanOrEqual(0);
+  };
+  await page.locator("[data-mobile-direct-tag=bed]").tap();
+  await page.keyboard.type("72");
+  expectVisible(await actAndWatch(page, () => page.keyboard.press("Enter")));
+  await expect(editor.locator("[data-tag=bed]")).toHaveText("Bed 72");
+  const more = page.locator("[data-mobile-tag-toggle]");
+  for (const distance of [-400, 400]) {
+    await dragNote(page, distance);
+    expectVisible(await actAndWatch(page, () => more.tap()));
+    if (distance < 0) await more.tap();
+  }
+  expectVisible(await actAndWatch(page, () => page.locator("[data-mobile-tag=io]").tap()));
+  await page.keyboard.type("50");
+  await expect(editor.locator(":scope > div").filter({ has: page.locator("[data-tag=io]") })).toContainText("50");
+  await expect(dock).toHaveAttribute("data-mobile-tag-mode", "native-fixed");
+  await page.screenshot({ path: info.outputPath("resized-page-io.png"), scale: "css" });
+});
