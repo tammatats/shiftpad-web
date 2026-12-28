@@ -45,7 +45,7 @@ const SHORT_NOTE_SCROLL_STALL_FRAMES = 3;
 const SHORT_NOTE_SCROLL_SETTLE_DURATION_MS = 260;
 const NOTE_DOCUMENT_CLIENT_ID_KEY = "shiftpad-note-client-id-v1";
 const CLOUD_OUTBOX_NAMESPACE = "shiftpad-cloud-outbox-v1";
-const APP_BUILD = "2026-12-12-iphone-tap.2";
+const APP_BUILD = "2026-12-28-iphone-tags.1";
 window.SHIFTPAD_APP_BUILD = APP_BUILD;
 const IS_LOCAL_E2E = ["127.0.0.1", "localhost"].includes(window.location.hostname) && new URLSearchParams(window.location.search).get("e2e") === "1";
 const WORKSPACE_KEYS = ["shift", "day"];
@@ -1114,7 +1114,7 @@ function bindEvents() {
       const wasFocused = uiState.editorFocused;
       uiState.editorFocused = Boolean(document.activeElement?.closest?.("#notepad-editor"));
       if (!uiState.editorFocused) {
-        if (wasFocused) uiState.mobileTagsOpen = false;
+        if (wasFocused && !isIphoneKeyboardTagPress()) uiState.mobileTagsOpen = false;
         applyPendingRemoteStateIfReady();
       }
       syncMobileTagDock();
@@ -5861,7 +5861,9 @@ function bindIphoneEditorTapEvents() {
     if (event.pointerType !== "touch" || !editor || uiState.editorTapScroll?.moved || event.target.closest(".tag-token")) return;
     const tap = { editor, mirrored: performance.now() - lastOffscreenPress < 350 };
     pendingTap = tap;
-    window.setTimeout(() => { if (pendingTap === tap) clearTap(); }, 250);
+    // A delayed compatibility click can arrive after 300ms. The next
+    // pointerdown still clears this immediately for a deliberate new tap.
+    window.setTimeout(() => { if (pendingTap === tap) clearTap(); }, 700);
   });
   // Mirroring sometimes selects page text outside the focused editor just
   // after focusin. Restore only this tap's caret, before the first key arrives.
@@ -6165,13 +6167,13 @@ function queueMobileTagDockPosition() {
     const previousHeight = uiState.editorVisibleHeight;
     uiState.editorVisibleHeight = editor?.id === "notepad-editor" ? height : null;
     if (uiState.editorVisibleHeight !== null) {
-      if (previousHeight !== null && height < previousHeight) {
-        keepEditorCaretVisible(editor, { reason: "keyboard-opening", force: true });
-      } else if (previousHeight === null && isLikelyIphoneDevice() && window.innerHeight - height > 1 &&
-                 (window.visualViewport?.scale || 1) <= 1.01) {
-        // iOS can finish shrinking the viewport before the first focused frame.
-        // Only lift a covered row. Safari may still have its default caret at the top.
-        keepEditorCaretVisible(editor, { reason: "post-tap-pan", force: true });
+      const iphone = isLikelyIphoneDevice();
+      const alreadyOpen = previousHeight === null && iphone && window.innerHeight - height > 1 &&
+        (window.visualViewport?.scale || 1) <= 1.01;
+      if (alreadyOpen || (previousHeight !== null && height < previousHeight)) {
+        // Even on later resize frames Safari may still report the default
+        // first-line caret. Only lift a covered row until the tap resolves.
+        keepEditorCaretVisible(editor, { reason: iphone ? "post-tap-pan" : "keyboard-opening", force: true });
       }
     }
     const pageTop = window.visualViewport?.pageTop ?? window.scrollY;
@@ -6185,6 +6187,14 @@ function queueMobileTagDockPosition() {
     }
   };
   uiState.mobileTagPositionRaf = window.requestAnimationFrame(update);
+}
+
+// WebKit can blur the editor between touch-down and release. Keep the
+// pressed control in reach until the gesture completes or is cancelled.
+function isIphoneKeyboardTagPress() {
+  const press = uiState.mobileTagSelection;
+  return Boolean(press?.editorWasFocused && press.noteId === getCurrentNote()?.id &&
+    isLikelyIphoneDevice() && refs.mobileTagRoot?.querySelector('[data-mobile-tag-mode="document-keyboard"]'));
 }
 
 function positionMobileTagDock() {
@@ -6222,7 +6232,7 @@ function positionMobileTagDock() {
     // Its fixed-layer rect can lag scrolling; feeding that rect back into the
     // transform makes the button chase the page and accumulate corrections.
     const heightLoss = window.innerHeight - visualHeight;
-    const editorActive = document.activeElement?.id === "notepad-editor";
+    const editorActive = document.activeElement?.id === "notepad-editor" || isIphoneKeyboardTagPress();
     const zoomed = (viewport?.scale || 1) > 1.01;
     const keyboardOrZoom = (editorActive && heightLoss > 1) || zoomed;
     const root = document.documentElement;
@@ -7273,7 +7283,14 @@ function getPassiveCaretRect(range) {
   after.setStart(startContainer, startOffset);
   after.setEnd(line, line.childNodes.length);
   const startsRow = startContainer.childNodes[startOffset - 1]?.nodeName === "BR";
-  return (!startsRow && visible(before).at(-1)) || visible(after)[0] || null;
+  const previous = !startsRow && visible(before).at(-1);
+  const following = visible(after)[0];
+  // WebKit can split a text node at a soft wrap when a Bed is confirmed.
+  // The first letter after the split is on the row where typing resumes.
+  const nextNode = startContainer.childNodes[startOffset];
+  if (previous && following && following.top >= previous.bottom &&
+      nextNode?.nodeType === Node.TEXT_NODE && /^\S/.test(nextNode.data)) return following;
+  return previous || following || null;
 }
 
 function getCaretRect() {

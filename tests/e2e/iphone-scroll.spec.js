@@ -393,10 +393,13 @@ async function openKeyboard(page, height) {
 // can end on a good frame, so the final position alone cannot detect them.
 async function actAndWatch(page, action) {
   await page.evaluate(() => {
-    const watch = window.caretWatch = { on: true, scrolls: [] };
+    const watch = window.caretWatch = { on: true, scrolls: [], minKeyboardGap: Infinity };
     const sample = () => {
       if (!watch.on) return;
       watch.scrolls.push(scrollY);
+      const bar = document.querySelector(".mobile-editor-toolbar").getBoundingClientRect();
+      const gap = visualViewport.offsetTop + visualViewport.height - bar.bottom;
+      watch.minKeyboardGap = Math.min(watch.minKeyboardGap, bar.height ? gap : 0);
       requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
@@ -417,6 +420,7 @@ async function actAndWatch(page, action) {
     selection.removeAllRanges();
     selection.addRange(saved);
     return {
+      minKeyboardGap: window.caretWatch.minKeyboardGap,
       reversals: moves.filter((move, i) => i && move !== moves[i - 1]).length,
       belowHeader: caret.top - document.querySelector(".top-control-stack").getBoundingClientRect().bottom,
       aboveToolbar: document.querySelector(".mobile-editor-toolbar").getBoundingClientRect().top - caret.bottom
@@ -435,6 +439,7 @@ function dragNote(page, distance) {
 
 const wrapped = "Synthetic entry with enough words to wrap over many rows on a phone. ".repeat(6);
 const expectSettled = result => {
+  expect(result.minKeyboardGap).toBeGreaterThanOrEqual(44);
   expect(result.reversals).toBeLessThanOrEqual(1);
   expect(result.belowHeader).toBeGreaterThanOrEqual(0);
   expect(result.aboveToolbar).toBeGreaterThanOrEqual(0);
@@ -527,7 +532,7 @@ test("iPhone tag choice stays inside a panned keyboard viewport", async ({ page 
 
 test("a delayed iPhone click cannot rewind the first character before Bed and I/O", async ({ page }) => {
   const line = page.locator("#notepad-editor > div").nth(47);
-  await line.evaluate(el => {
+  await line.evaluate(async el => {
     scrollBy(0, el.getBoundingClientRect().top - 280);
     el.parentElement.focus({ preventScroll: true });
     getSelection().collapse(el.firstChild, 7);
@@ -537,6 +542,7 @@ test("a delayed iPhone click cannot rewind the first character before Bed and I/
     // Mirrored Safari sent input at offset 8, then hit-tested the original
     // tap at offset 7 again before dispatching its delayed click.
     document.execCommand("insertText", false, "x");
+    await new Promise(resolve => setTimeout(resolve, 350));
     getSelection().collapse(el.firstChild, 7);
     el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   });
@@ -613,3 +619,108 @@ test("a keyboard already open on the first focused frame reveals the tapped row"
   expect(result.same).toBe(true);
   expect(result.gap).toBeGreaterThanOrEqual(14);
 });
+
+test("an iPhone focus loss during More and I/O keeps the pressed button above the keyboard", async ({ page }) => {
+  const editor = page.locator("#notepad-editor");
+  await editor.evaluate(el => {
+    const line = el.children[47];
+    scrollBy(0, line.getBoundingClientRect().top - 310);
+    el.focus({ preventScroll: true });
+    getSelection().collapse(line.firstChild, 7);
+  });
+  await openKeyboard(page, 474);
+  const more = page.locator("[data-mobile-tag-toggle]");
+  const io = page.locator("[data-mobile-tag=io]");
+  for (const button of [more, io]) {
+    const before = await button.boundingBox();
+    await button.dispatchEvent("pointerdown", { pointerType: "touch", button: 0 });
+    await editor.evaluate(el => el.blur());
+    // Hold across the focusout timer. A synthetic click alone could still
+    // reach a button that moved under the keyboard or disappeared entirely.
+    await page.waitForTimeout(110);
+    const during = await button.boundingBox();
+    expect(during).not.toBeNull();
+    expect(Math.abs(during.y - before.y)).toBeLessThanOrEqual(1);
+    expect(during.y + during.height).toBeLessThanOrEqual(474 - 44);
+    await button.dispatchEvent("click");
+    await expect(editor).toBeFocused();
+  }
+  await page.keyboard.type("50");
+  await expect(editor.locator(":scope > div").nth(47)).toHaveText(/Sample .*I\/O.*50note line 48/);
+
+  await more.dispatchEvent("pointerdown", { pointerType: "touch", button: 0 });
+  await editor.evaluate(el => el.blur());
+  await more.dispatchEvent("pointercancel", { pointerType: "touch" });
+  await expect(page.locator("[data-mobile-tag-dock]")).toHaveAttribute("data-mobile-tag-mode", "native-fixed");
+  await expect(editor).not.toBeFocused();
+});
+
+test("a staged iPhone keyboard resize cannot scroll to Safari's temporary first-line caret", async ({ page }) => {
+  const positions = await page.locator("#notepad-editor").evaluate(async editor => {
+    const line = editor.children[47];
+    const frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    scrollBy(0, line.getBoundingClientRect().top - 310);
+    await frames();
+    const start = scrollY;
+    line.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", clientX: 40, clientY: 320 }));
+    editor.focus({ preventScroll: true });
+    getSelection().collapse(editor.firstChild.firstChild, 0);
+    await frames();
+    const samples = [];
+    for (const height of [560, 474]) {
+      window.testViewport.height = height;
+      visualViewport.dispatchEvent(new Event("resize"));
+      for (let frame = 0; frame < 2; frame++) {
+        await new Promise(requestAnimationFrame);
+        samples.push(scrollY - start);
+      }
+    }
+    getSelection().collapse(line.firstChild, 7);
+    line.click();
+    await frames();
+    return { samples, same: getSelection().anchorNode === line.firstChild && getSelection().anchorOffset === 7 };
+  });
+  expect(positions.same).toBe(true);
+  expect(Math.max(...positions.samples.map(Math.abs))).toBeLessThanOrEqual(1);
+});
+
+for (const height of [337, 474]) {
+  test(`More clears the first word on a new wrapped row after Bed at ${height}px`, async ({ page }) => {
+    const line = page.locator("#notepad-editor > div").nth(47);
+    const point = await line.evaluate((el, text) => {
+      el.textContent = text;
+      el.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      scrollBy(0, el.getBoundingClientRect().top - 220);
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const row = range.getClientRects()[1];
+      return { x: row.left + 1, y: row.top + 8 };
+    }, wrapped);
+    await page.touchscreen.tap(point.x, point.y);
+    const offset = await page.evaluate(() => getSelection().anchorOffset);
+    expect(offset).toBeGreaterThan(0);
+    await openKeyboard(page, height);
+    await page.locator("[data-mobile-direct-tag=bed]").tap();
+    await page.keyboard.type("72");
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#notepad-editor [data-tag=bed]")).toHaveText("Bed 72");
+    await dragNote(page, -400);
+    await page.locator("[data-mobile-tag-toggle]").tap();
+    // Measure the first printed character after the caret, even if WebKit
+    // has split the text into two nodes at the wrap boundary.
+    await expect.poll(() => page.evaluate(() => {
+      const range = getSelection().getRangeAt(0).cloneRange();
+      const line = document.querySelector("#notepad-editor").children[48];
+      range.setEnd(line, line.childNodes.length);
+      const word = range.getClientRects()[0];
+      const toolbar = document.querySelector(".mobile-editor-toolbar").getBoundingClientRect();
+      const header = document.querySelector(".top-control-stack").getBoundingClientRect();
+      return Math.min(word.top - header.bottom, toolbar.top - word.bottom, visualViewport.height - 44 - toolbar.bottom);
+    })).toBeGreaterThanOrEqual(0);
+    await page.locator("[data-mobile-tag=io]").tap();
+    await page.keyboard.type("50");
+    const edited = page.locator("#notepad-editor > div").nth(48);
+    await expect(edited).toContainText(wrapped.slice(0, offset).trimEnd());
+    await expect(edited).toContainText("50" + wrapped.slice(offset, offset + 8));
+  });
+}
