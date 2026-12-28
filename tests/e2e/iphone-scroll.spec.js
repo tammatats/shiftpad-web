@@ -724,3 +724,47 @@ for (const height of [337, 474]) {
     await expect(edited).toContainText("50" + wrapped.slice(offset, offset + 8));
   });
 }
+
+test("a cancelled iPhone tag press closes the menu only when editing has ended", async ({ page }, info) => {
+  const editor = page.locator("#notepad-editor");
+  const dock = page.locator("[data-mobile-tag-dock]");
+  const more = page.locator("[data-mobile-tag-toggle]");
+  const io = page.locator("[data-mobile-tag=io]");
+  await editor.evaluate(el => {
+    const line = el.children[47];
+    scrollBy(0, line.getBoundingClientRect().top - 310);
+    el.focus({ preventScroll: true });
+    getSelection().collapse(line.firstChild, 7);
+  });
+  await openKeyboard(page, 474);
+  await more.tap();
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+
+  // Swiping the tag row while still editing must leave the menu usable.
+  await io.dispatchEvent("pointerdown", { pointerType: "touch", button: 0 });
+  await io.dispatchEvent("pointercancel", { pointerType: "touch" });
+  await expect(editor).toBeFocused();
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+
+  await io.dispatchEvent("pointerdown", { pointerType: "touch", button: 0 });
+  await editor.evaluate(el => el.blur());
+  // Outlast the focusout timer, which keeps the menu open for this press.
+  await page.waitForTimeout(110);
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  await io.dispatchEvent("pointercancel", { pointerType: "touch" });
+  await page.evaluate(() => {
+    window.testViewport.height = innerHeight;
+    visualViewport.dispatchEvent(new Event("resize"));
+  });
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await expect(dock).toHaveAttribute("data-mobile-tag-mode", "native-fixed");
+  await expect(editor.locator("[data-tag=io]")).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath("cancelled-press.png"), scale: "css" });
+
+  // With no editing session, a cancelled swipe keeps the menu the user opened.
+  await more.tap();
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  await io.dispatchEvent("pointerdown", { pointerType: "touch", button: 0 });
+  await io.dispatchEvent("pointercancel", { pointerType: "touch" });
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+});
