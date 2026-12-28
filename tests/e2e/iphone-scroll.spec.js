@@ -856,3 +856,144 @@ test("a page-resizing keyboard keeps the caret row through Bed 72, More and I/O"
   await expect(dock).toHaveAttribute("data-mobile-tag-mode", "native-fixed");
   await page.screenshot({ path: info.outputPath("resized-page-io.png"), scale: "css" });
 });
+
+// Model the pan suggested by the recording separately from the viewport
+// values the positioning code sees. Keep the keyboard strip at a fixed screen Y.
+for (const embedded of [true, false]) {
+  test(`Home Screen toolbar stays tappable with pan ${embedded ? "inside" : "outside"} client rectangles`, async ({ page }, info) => {
+    const frames = await page.evaluate(embedded => {
+      Object.defineProperty(navigator, "standalone", { value: true });
+      const editor = document.querySelector("#notepad-editor");
+      const root = document.querySelector("#mobile-tag-root");
+      const bar = document.querySelector(".mobile-editor-toolbar");
+      const line = editor.children[47];
+      scrollBy(0, line.getBoundingClientRect().top - 315);
+      editor.focus({ preventScroll: true });
+      getSelection().collapse(line.firstChild, 7);
+      window.testViewport.height = 474;
+      let pan = 0;
+      Object.defineProperty(visualViewport, "pageTop", { get: () => scrollY + pan });
+      const keyboard = document.createElement("div");
+      keyboard.textContent = "iOS controls";
+      keyboard.style.cssText = "position:fixed;inset:430px 0 0;background:#c7ccd0;z-index:9999;text-align:center;padding:16px";
+      document.body.append(keyboard);
+      visualViewport.dispatchEvent(new Event("resize"));
+      const result = [];
+      for (pan of [0, 28, 59, 92, 99, 176, 14, 0, 59, 92, 92, 0]) {
+        // Either client rectangles move with the visible area, or a separate
+        // screen clip lies below the layout viewport's origin.
+        const clip = embedded ? 0 : pan;
+        root.style.transform = embedded ? `translateY(-${pan}px)` : "";
+        keyboard.style.top = 430 + clip + "px";
+        window.testViewport.offsetTop = pan;
+        visualViewport.dispatchEvent(new Event("scroll"));
+        const rect = bar.getBoundingClientRect();
+        const hit = [...bar.querySelectorAll("[data-mobile-direct-tag], [data-mobile-tag-toggle]")].every(btn => {
+          const r = btn.getBoundingClientRect();
+          return btn.contains(document.elementFromPoint(r.left + r.width / 2, r.bottom - 2));
+        });
+        result.push({ top: rect.top - clip, gap: keyboard.getBoundingClientRect().top - rect.bottom, hit });
+      }
+      return result;
+    }, embedded);
+    expect(frames.every(f => f.hit && f.gap >= 5 && f.gap <= 9 && Math.abs(f.top - frames[0].top) <= 1), JSON.stringify(frames)).toBe(true);
+    await page.screenshot({ path: info.outputPath("home-screen-tags.png"), scale: "css" });
+  });
+}
+
+test("Home Screen ignores a stale pageTop on the first frame of a caret scroll", async ({ page }) => {
+  await page.setViewportSize({ width: 440, height: 894 });
+  const frames = await page.evaluate(() => {
+    Object.defineProperty(navigator, "standalone", { value: true });
+    const editor = document.querySelector("#notepad-editor");
+    editor.style.minHeight = "3500px";
+    editor.focus({ preventScroll: true });
+    getSelection().collapse(editor.children[47].firstChild, 7);
+    const bar = document.querySelector(".mobile-editor-toolbar");
+    window.testViewport.height = 506;
+    let reported;
+    Object.defineProperty(visualViewport, "pageTop", { get: () => reported });
+    // Home Screen readings during keyboard opening and line breaks. The
+    // keyboard stays still while scrollY changes ahead of pageTop.
+    return [[1260, 1028, 388], [1260, 1260, 388], [1199, 1189, 0],
+      [1226, 1199, 10], [1226, 1191, 19], [1253, 1226, 54], [1548, 1468, 296],
+      [1548, 1548, 376]].map(([y, stale, pan]) => {
+      window.testViewport.offsetTop = pan;
+      reported = stale;
+      window.scrollTo(0, y);
+      visualViewport.dispatchEvent(new Event("scroll"));
+      const r = bar.getBoundingClientRect();
+      return [scrollY === y, Math.round(r.bottom), bar.contains(document.elementFromPoint(55, 430))];
+    });
+  });
+  expect(frames).toEqual(frames.map(() => [true, 456, true]));
+});
+
+test("Home Screen keeps Tags reachable after a blur while the keyboard still obscures the note", async ({ page }) => {
+  const editor = page.locator("#notepad-editor");
+  const more = page.locator("[data-mobile-tag-toggle]");
+  await editor.evaluate(el => {
+    Object.defineProperty(navigator, "standalone", { value: true });
+    const line = el.children[47];
+    scrollBy(0, line.getBoundingClientRect().top - 275);
+    el.focus({ preventScroll: true });
+    getSelection().collapse(line.firstChild, 7);
+    rememberEditorSelection(el);
+  });
+  await openKeyboard(page, 474);
+  const misses = await more.evaluate(async button => {
+    const before = button.getBoundingClientRect().top;
+    document.querySelector("#notepad-editor").blur();
+    const start = performance.now();
+    const failures = [];
+    // Cover the 2.5 s gap in the recording, including time after the last
+    // queued dock update. A final-position assertion misses temporary drops.
+    let moved = false;
+    let reversed = false;
+    do {
+      await new Promise(requestAnimationFrame);
+      if (!moved && performance.now() - start > 430) {
+        scrollBy(0, 120);
+        moved = true;
+        await new Promise(requestAnimationFrame);
+      }
+      if (!reversed && performance.now() - start > 2200) {
+        scrollBy(0, -100);
+        reversed = true;
+        await new Promise(requestAnimationFrame);
+      }
+      const r = button.getBoundingClientRect();
+      if (Math.abs(r.top - before) > 1 || r.bottom > 430 ||
+          !button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))) {
+        failures.push([Math.round(performance.now() - start), r.top]);
+      }
+    } while (performance.now() - start < 2600);
+    return failures;
+  });
+  expect(misses).toEqual([]);
+  await more.tap();
+  await expect(editor).toBeFocused();
+  await page.locator("[data-mobile-tag=io]").tap();
+  await page.keyboard.type("50");
+  await expect(editor.locator(":scope > div").nth(47)).toHaveText(/Sample .*I\/O.*50note line 48/);
+  await editor.evaluate(el => {
+    el.blur();
+    window.testViewport.height = innerHeight;
+    visualViewport.dispatchEvent(new Event("resize"));
+  });
+  await expect(page.locator("[data-mobile-tag-dock]")).toHaveAttribute("data-mobile-tag-mode", "native-fixed");
+});
+
+test("Home Screen uses only one inset after the keyboard resizes the whole page", async ({ page }) => {
+  await page.locator("#notepad-editor").evaluate(el => {
+    Object.defineProperty(navigator, "standalone", { value: true });
+    el.focus({ preventScroll: true });
+    window.testViewport.height = 416;
+  });
+  await page.setViewportSize({ width: page.viewportSize().width, height: 416 });
+  const bar = page.locator(".mobile-editor-toolbar");
+  await expect.poll(async () => {
+    const rect = await bar.boundingBox();
+    return Math.round(416 - rect.y - rect.height);
+  }, { timeout: 2400 }).toBe(6);
+});

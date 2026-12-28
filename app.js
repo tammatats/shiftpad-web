@@ -45,7 +45,7 @@ const SHORT_NOTE_SCROLL_STALL_FRAMES = 3;
 const SHORT_NOTE_SCROLL_SETTLE_DURATION_MS = 260;
 const NOTE_DOCUMENT_CLIENT_ID_KEY = "shiftpad-note-client-id-v1";
 const CLOUD_OUTBOX_NAMESPACE = "shiftpad-cloud-outbox-v1";
-const APP_BUILD = "2026-12-28-iphone-pad.1";
+const APP_BUILD = "2026-12-28-iphone-dock.3";
 window.SHIFTPAD_APP_BUILD = APP_BUILD;
 const IS_LOCAL_E2E = ["127.0.0.1", "localhost"].includes(window.location.hostname) && new URLSearchParams(window.location.search).get("e2e") === "1";
 const WORKSPACE_KEYS = ["shift", "day"];
@@ -172,6 +172,7 @@ const uiState = {
   mobileTagSelection: null,
   mobileTagMenuSelection: null,
   mobileTagBlur: null,
+  iphoneKeyboardSession: null,
   pendingTagChoice: null,
   toolbarCaretSettle: null,
   appInitialized: false,
@@ -444,7 +445,7 @@ function initMobileViewportDock() {
   // Apply the current geometry during focus, resize and pan, before returning
   // to WebKit. Keep the frame loop for later compositor adjustments.
   const syncEditingViewport = () => {
-    if (isLikelyIphoneDevice() && document.activeElement?.id === "notepad-editor") {
+    if (isLikelyIphoneDevice() && (document.activeElement?.id === "notepad-editor" || hasOpenIphoneKeyboard())) {
       positionMobileTagDock();
     }
     requestViewportOffsetUpdate();
@@ -1092,6 +1093,9 @@ function bindEvents() {
   refs.editorRoot.addEventListener("focusin", (event) => {
     const editor = getEditorFromEventTarget(event.target);
     if (!editor) return;
+    if (isLikelyIphoneDevice() && isStandaloneApp() && !hasOpenIphoneKeyboard(editor)) {
+      uiState.iphoneKeyboardSession = { editor, width: window.innerWidth, height: window.innerHeight };
+    }
     uiState.editorFocused = true;
     uiState.mobileTagBlur = null;
     hideBedIndex();
@@ -1114,7 +1118,7 @@ function bindEvents() {
       const wasFocused = uiState.editorFocused;
       uiState.editorFocused = Boolean(document.activeElement?.closest?.("#notepad-editor"));
       if (!uiState.editorFocused) {
-        if (wasFocused && !isIphoneKeyboardTagPress()) uiState.mobileTagsOpen = false;
+        if (wasFocused && !isIphoneKeyboardTagPress() && !hasOpenIphoneKeyboard()) uiState.mobileTagsOpen = false;
         applyPendingRemoteStateIfReady();
       }
       syncMobileTagDock();
@@ -1351,7 +1355,7 @@ function bindEvents() {
     const blur = getMobileTagBlurForPress(event);
     uiState.mobileTagSelection = {
       ...saved,
-      editorWasFocused: Boolean(editor?.contains(document.activeElement) || blur),
+      editorWasFocused: Boolean(editor?.contains(document.activeElement) || blur || hasOpenIphoneKeyboard(editor)),
       menuWasOpen: blur?.menuWasOpen ?? uiState.mobileTagsOpen
     };
   };
@@ -6188,6 +6192,7 @@ function syncMobileTagDock() {
     !uiState.drawerOpen && !uiState.wardOptionsOpen && !uiState.searchOpen && !uiState.bedAction;
   if (!shouldShow) {
     uiState.mobileTagsOpen = false;
+    uiState.iphoneKeyboardSession = null;
     clearPendingTagChoice();
     document.documentElement.style.removeProperty("--iphone-accessory-clearance");
     document.documentElement.style.removeProperty("--iphone-visual-pan");
@@ -6211,6 +6216,7 @@ function syncMobileTagDock() {
     toggle.classList.toggle("is-cancel", isOpen);
     toggle.textContent = isOpen ? "Close" : "More";
   }
+  if (shouldShow && uiState.iphoneKeyboardSession) positionMobileTagDock();
   queueMobileTagDockPosition();
 }
 
@@ -6253,11 +6259,25 @@ function queueMobileTagDockPosition() {
       keepEditorCaretVisible(editor, { reason: uiState.iphoneCaretSettleReason, force: true });
     }
     lastPageTop = pageTop;
-    if (uiState.editorFocused || performance.now() < uiState.mobileTagPositionUntil) {
+    // A delayed drag still moves an absolute toolbar after the blur timers
+    // expire. Follow the visible keyboard for as long as it remains open.
+    if (!uiState.mobileTagPositionRaf &&
+        (uiState.editorFocused || hasOpenIphoneKeyboard() || performance.now() < uiState.mobileTagPositionUntil)) {
       uiState.mobileTagPositionRaf = window.requestAnimationFrame(update);
     }
   };
   uiState.mobileTagPositionRaf = window.requestAnimationFrame(update);
+}
+
+// In an installed web app the keyboard can remain on screen after a blur.
+// Retain its anchor only for that editor while the view is still shortened.
+function hasOpenIphoneKeyboard(editor = uiState.iphoneKeyboardSession?.editor) {
+  const session = uiState.iphoneKeyboardSession;
+  if (!session || session.editor !== editor || !editor?.isConnected ||
+      session.width !== window.innerWidth || (window.visualViewport?.scale || 1) > 1.01) return false;
+  const active = document.activeElement;
+  if (active && active !== editor && active !== document.body && active !== document.documentElement) return false;
+  return session.height - (window.visualViewport?.height || window.innerHeight) > 120;
 }
 
 // WebKit can blur the editor between touch-down and release. Keep the
@@ -6266,6 +6286,14 @@ function isIphoneKeyboardTagPress() {
   const press = uiState.mobileTagSelection;
   return Boolean(press?.editorWasFocused && press.noteId === getCurrentNote()?.id &&
     isLikelyIphoneDevice() && refs.mobileTagRoot?.querySelector('[data-mobile-tag-mode="document-keyboard"]'));
+}
+
+function iphoneKeyboardPageTop(viewport) {
+  // The installed app can update scrollY and the editor's client rectangles
+  // one frame before pageTop. Keep a stale value inside the current pan range.
+  const y = window.scrollY;
+  const pan = Math.max(0, viewport.offsetTop || 0);
+  return Math.max(y, Math.min(y + pan, viewport.pageTop));
 }
 
 function positionMobileTagDock() {
@@ -6303,35 +6331,48 @@ function positionMobileTagDock() {
     // Its fixed-layer rect can lag scrolling; feeding that rect back into the
     // transform makes the button chase the page and accumulate corrections.
     const heightLoss = window.innerHeight - visualHeight;
-    const editorActive = document.activeElement?.id === "notepad-editor" || isIphoneKeyboardTagPress();
+    const focused = document.activeElement?.id === "notepad-editor";
+    const retained = hasOpenIphoneKeyboard();
+    const editorActive = focused || retained || isIphoneKeyboardTagPress();
+    const standalone = isStandaloneApp();
+    if (!focused && !retained && uiState.iphoneKeyboardSession) {
+      uiState.iphoneKeyboardSession = null;
+      if (uiState.mobileTagsOpen && !isIphoneKeyboardTagPress()) dismissMobileTagMenu();
+    }
     const zoomed = (viewport?.scale || 1) > 1.01;
     const keyboardOrZoom = (editorActive && heightLoss > 1) || zoomed;
     const root = document.documentElement;
-    const needsAccessoryClearance = !keyboardOrZoom && isStandaloneApp() && editorActive;
+    const needsAccessoryClearance = !keyboardOrZoom && standalone && editorActive;
     // The dock is anchored to this untransformed fixed container. If Safari
     // already lifted it, applying the full keyboard height would lift it twice.
     let offset = 0;
     const documentKeyboard = keyboardOrZoom && !zoomed && editorActive;
     // Fixed popups stay with the layout viewport while Safari pans above the keyboard.
-    setDockStyleValue(root, "--iphone-visual-pan", `${documentKeyboard ? visualTop : 0}px`);
     if (documentKeyboard) {
       // A fixed layer can lag behind the page while iOS pans to the caret.
       // Anchor the editing toolbar in document coordinates for this keyboard
       // session, with room for the native input assistant in front of the keys.
       dock.dataset.mobileTagMode = "document-keyboard";
-      // The absolute root shares the line rectangles' coordinate system,
-      // even while Safari pans its visual and layout viewports separately.
-      const pageBottom = visualTop + visualHeight - refs.mobileTagRoot.getBoundingClientRect().top;
-      const accessoryHeight = 44;
-      const inset = marginBottom + dockHeight + accessoryHeight;
+      // The absolute root starts at document y=0. In Home Screen mode its
+      // client rect can already include the pan. Adding offsetTop to that
+      // rect again moves the bar opposite to the note, even after settling.
+      const pageTop = standalone && Number.isFinite(viewport?.pageTop)
+        ? iphoneKeyboardPageTop(viewport) : visualTop - refs.mobileTagRoot.getBoundingClientRect().top;
+      const pageBottom = pageTop + visualHeight;
+      // The dock's CSS bottom becomes auto in this mode. Do not feed the
+      // previous mode's safe-area inset into the first keyboard frame.
+      const inset = (compact ? 6 : 8) + dockHeight + 44;
+      setDockStyleValue(root, "--iphone-visual-pan", `${visualTop}px`);
       setDockStyleValue(dock, "--document-toolbar-top", `${Math.round(pageBottom - inset)}px`);
       setDockStyleValue(root, "--iphone-accessory-clearance", `${heightLoss + inset + 24}px`);
       return;
     }
+    setDockStyleValue(root, "--iphone-visual-pan", "0px");
     if (needsAccessoryClearance) {
       // The standalone iPhone text-input accessory can cover the bottom of
       // the screen while reporting no change to the visual viewport.
-      offset = Math.min(0, marginBottom - 64, visualTop - heightLoss);
+      // A resized layout already ends above the keyboard controls.
+      offset = retained ? marginBottom - (compact ? 6 : 8) : Math.min(0, marginBottom - 64, visualTop - heightLoss);
       const clearance = marginBottom + dockHeight - offset + 8;
       setDockStyleValue(root, "--iphone-accessory-clearance", `${clearance}px`);
       dock.dataset.mobileTagMode = "input-accessory";
@@ -7284,7 +7325,12 @@ function keepEditorCaretVisible(editor, { reason = "input", force = false } = {}
     ? getPassiveCaretRect(selection.getRangeAt(0)) || getCurrentEditorLine()?.getBoundingClientRect()
     : getCaretRect() || getCurrentEditorLine()?.getBoundingClientRect();
   if (!rect) return;
-  const viewportTop = compact ? Math.max(0, viewport?.offsetTop || 0) : 0;
+  let viewportTop = compact ? Math.max(0, viewport?.offsetTop || 0) : 0;
+  if (viewportTop && isLikelyIphoneDevice() && isStandaloneApp() && Number.isFinite(viewport?.pageTop) &&
+      refs.mobileTagRoot?.querySelector('[data-mobile-tag-mode="document-keyboard"]')) {
+    // Convert the same document anchor to client coordinates for the caret.
+    viewportTop = Math.max(0, iphoneKeyboardPageTop(viewport) + refs.mobileTagRoot.getBoundingClientRect().top);
+  }
   const viewportHeight = compact ? viewport?.height || window.innerHeight : window.innerHeight;
   const desktopTags = refs.editorRoot.querySelector(".quick-tags");
   const visibleTop = compact ? Math.max(viewportTop + 12, (refs.topControlStack?.getBoundingClientRect().bottom || 0) + 8) :
