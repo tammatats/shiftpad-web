@@ -187,3 +187,17 @@ test('conflict recovery preserves complete long notes and intentional empty edit
   });
   expect(result).toEqual({ longCopy: true, emptyCopy: true });
 });
+
+test('the two devices can reopen different pads while syncing the same notes', async () => {
+  await pair.ipad.page.locator('#workspace-switcher').tap();
+  await expect(pair.ipad.page.locator('#workspace-title')).toHaveText('DayPad');
+  await edit(pair.iphone, 'a', 'Edited from ShiftPad');
+  await saved(pair.iphone);
+  await refresh(pair.ipad);
+  await pair.reload(pair.ipad);
+  await pair.reload(pair.iphone);
+  await expect(pair.ipad.page.locator('#notepad-editor')).toHaveAttribute('data-workspace-key', 'day');
+  await expect(pair.iphone.page.locator('#notepad-editor')).toHaveAttribute('data-workspace-key', 'shift');
+  await pair.ipad.page.locator('#workspace-switcher').tap();
+  await expect(pair.ipad.page.locator('#notepad-editor')).toContainText('Edited from ShiftPad');
+});

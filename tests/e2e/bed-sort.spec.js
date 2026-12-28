@@ -14,7 +14,6 @@ for (const workspace of ['shift', 'day']) {
     const editor = page.locator('#notepad-editor');
     const sort = page.getByRole('button', { name: 'Sort bed sections', exact: true });
     await expect(editor).toBeVisible();
-    if (workspace === 'day') await page.locator('#workspace-switcher').click();
     await expect(page.locator('#workspace-title')).toHaveText(workspace === 'day' ? 'DayPad' : 'ShiftPad');
     await editor.evaluate(element => {
       element.innerHTML = '<div>Ward plan</div>' + [19, 2, 10].map(bed =>

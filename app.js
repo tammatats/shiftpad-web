@@ -45,7 +45,7 @@ const SHORT_NOTE_SCROLL_STALL_FRAMES = 3;
 const SHORT_NOTE_SCROLL_SETTLE_DURATION_MS = 260;
 const NOTE_DOCUMENT_CLIENT_ID_KEY = "shiftpad-note-client-id-v1";
 const CLOUD_OUTBOX_NAMESPACE = "shiftpad-cloud-outbox-v1";
-const APP_BUILD = "2026-12-28-summary-jump.1";
+const APP_BUILD = "2026-12-28-last-pad.1";
 window.SHIFTPAD_APP_BUILD = APP_BUILD;
 const IS_LOCAL_E2E = ["127.0.0.1", "localhost"].includes(window.location.hostname) && new URLSearchParams(window.location.search).get("e2e") === "1";
 const WORKSPACE_KEYS = ["shift", "day"];
@@ -3883,6 +3883,7 @@ async function initAuth() {
     authState.configured = false;
     appState = loadStateForUser(authState.user.id) || createBlankAppState();
     state = getActiveWorkspaceState(appState);
+    applyUrlOverrides();
     return;
   }
   const config = window.SHIFTPAD_PUBLIC_CONFIG || {};
@@ -4168,6 +4169,7 @@ async function hydrateStateFromCloud({ authEvent = "UNKNOWN" } = {}) {
     console.error("Cloud state load failed:", error);
     appState = normalizeAppState(fallback);
     state = getActiveWorkspaceState(appState);
+    applyUrlOverrides();
     authState.isHydrating = false;
     authState.suppressCloudSave = false;
     authState.suppressNoteDocumentSave = false;
@@ -8687,6 +8689,7 @@ async function retrieveArchiveToWorkspace(archiveId, destinationKey) {
     rebaseUntouchedWorkspaces(destinationKey, cloudState);
     appState.workspaces[destinationKey] = restored;
     appState.activeWorkspace = destinationKey;
+    rememberWorkspace(destinationKey);
     state = appState.workspaces[destinationKey];
     uiState.archiveBusy = false;
     uiState.archiveDialog = null;
@@ -9474,6 +9477,26 @@ function loadAppState() {
   return normalizeAppState(loadAnonymousLocalState() || loadLegacyLocalState() || createBlankAppState());
 }
 
+// Save a deliberate pad switch immediately, independently of the debounced
+// note snapshot. An older tab saving on pagehide must not undo this choice.
+function rememberWorkspace(key) {
+  if (!WORKSPACE_KEYS.includes(key)) return;
+  try {
+    localStorage.setItem(`${getScopedStorageKey(authState.user?.id)}:last-pad`, key);
+  } catch {
+    // The normal workspace snapshot remains the fallback when storage is full.
+  }
+}
+
+function readRememberedWorkspace() {
+  try {
+    const key = localStorage.getItem(`${getScopedStorageKey(authState.user?.id)}:last-pad`);
+    return WORKSPACE_KEYS.includes(key) ? key : "";
+  } catch {
+    return "";
+  }
+}
+
 function applyUrlOverrides() {
   const params = new URLSearchParams(window.location.search);
   const requestedView = params.get("view");
@@ -9481,8 +9504,15 @@ function applyUrlOverrides() {
 
   uiState.archiveOpen = requestedWorkspace === "archive";
   uiState.inspectedArchiveId = uiState.archiveOpen ? String(params.get("archive") || "") : "";
-  if (WORKSPACE_KEYS.includes(requestedWorkspace)) {
-    appState.activeWorkspace = requestedWorkspace;
+  const remembered = readRememberedWorkspace();
+  const linked = WORKSPACE_KEYS.includes(requestedWorkspace);
+  // A notification can target the other pad. Retain the pre-link choice
+  // for existing installations that only have a saved note snapshot.
+  if (linked && requestedView === "timeline" && !remembered && authState.user) {
+    rememberWorkspace(getActiveWorkspaceKey());
+  }
+  if (linked || remembered) {
+    appState.activeWorkspace = linked ? requestedWorkspace : remembered;
     state = getActiveWorkspaceState(appState);
   }
 
@@ -9889,10 +9919,15 @@ function switchWorkspace(targetKey = "") {
   if (nextKey === currentKey) return;
 
   shiftbookDialog?.close();
-  if (!isArchivedPadMode()) syncEditorDocument();
+  // Normalizing an untouched blank editor can replace its line ID and
+  // queue a phantom offline edit. Only flush actual changes in a live pad.
+  const editor = refs.editorRoot.querySelector("#notepad-editor");
+  if (!isArchivedPadMode() && state.activeView === "notes" && editor &&
+      editor.innerHTML !== getCurrentNote()?.documentHtml) syncEditorDocument();
   uiState.archiveOpen = nextKey === "archive";
   if (WORKSPACE_KEYS.includes(nextKey)) {
     appState.activeWorkspace = nextKey;
+    rememberWorkspace(nextKey);
     state = getActiveWorkspaceState(appState);
     uiState.inspectedArchiveId = "";
     uiState.archiveSelectedWardId = "";
@@ -9902,7 +9937,8 @@ function switchWorkspace(targetKey = "") {
   if (nextKey !== "archive") updateArchiveUrl("");
   if (!uiState.archiveOpen) ensureSelection();
   resetEditorUiForWorkspaceSwitch();
-  saveState({ skipCloud: uiState.archiveOpen, markDirty: !uiState.archiveOpen });
+  // syncEditorDocument already queued any edits. Navigation is local.
+  saveState({ skipCloud: true, markDirty: false, skipRecovery: true });
   render();
   if (uiState.archiveOpen && authState.client && authState.user) {
     hydrateArchiveLibrary()
@@ -9920,7 +9956,7 @@ function switchWorkspace(targetKey = "") {
 }
 
 function getNextTitleWorkspaceKey(currentKey) {
-  if (currentKey === "archive") return "shift";
+  if (currentKey === "archive") return getActiveWorkspaceKey();
   return currentKey === "shift" ? "day" : "shift";
 }
 
@@ -9967,7 +10003,9 @@ function resetEditorUiForWorkspaceSwitch() {
 function updateWorkspaceUrl(workspaceKey) {
   try {
     const url = new URL(window.location.href);
-    url.searchParams.set("workspace", workspaceKey);
+    if (workspaceKey === "archive") url.searchParams.set("workspace", workspaceKey);
+    else url.searchParams.delete("workspace");
+    url.searchParams.delete("view");
     window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
   } catch {
     // The workspace switch still works when history APIs are unavailable.
