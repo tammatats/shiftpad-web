@@ -45,7 +45,7 @@ const SHORT_NOTE_SCROLL_STALL_FRAMES = 3;
 const SHORT_NOTE_SCROLL_SETTLE_DURATION_MS = 260;
 const NOTE_DOCUMENT_CLIENT_ID_KEY = "shiftpad-note-client-id-v1";
 const CLOUD_OUTBOX_NAMESPACE = "shiftpad-cloud-outbox-v1";
-const APP_BUILD = "2026-12-28-iphone-tags.1";
+const APP_BUILD = "2026-12-28-summary-jump.1";
 window.SHIFTPAD_APP_BUILD = APP_BUILD;
 const IS_LOCAL_E2E = ["127.0.0.1", "localhost"].includes(window.location.hostname) && new URLSearchParams(window.location.search).get("e2e") === "1";
 const WORKSPACE_KEYS = ["shift", "day"];
@@ -1504,6 +1504,11 @@ function bindEvents() {
   });
 
   refs.timelineRoot.addEventListener("click", (event) => {
+    const location = event.target.closest("[data-summary-location]");
+    if (location) {
+      openSummaryLocation(location.dataset);
+      return;
+    }
     if (isArchivedPadMode()) {
       const tab = event.target.closest("[data-archive-summary-tab]");
       if (tab) {
@@ -5415,18 +5420,75 @@ function formatSupabaseError(error, fallback) {
   return rawMessage;
 }
 
+function openSummaryLocation({ wardId, noteId, summaryLocation, sourceIndex, bedLabel }) {
+  const archived = isArchivedPadMode();
+  const source = archived ? getInspectedArchive()?.snapshot : state;
+  const ward = source?.wards.find(item => item.id === wardId);
+  const note = ward?.notes.find(item => item.id === noteId);
+  if (!note) return;
+
+  cancelPendingCaretScroll();
+  if (archived) {
+    uiState.archiveSelectedWardId = wardId;
+    uiState.archiveSelectedNoteId = noteId;
+    uiState.archiveActiveView = "notes";
+  } else {
+    clearSavedEditorSelection();
+    clearScreenSwitchSelectionRestore();
+    uiState.editorFocused = false;
+    uiState.mobileTagsOpen = false;
+    state.selectedWardId = wardId;
+    state.selectedNoteId = noteId;
+    state.activeView = "notes";
+    scheduleLocalStateSave();
+  }
+  render();
+
+  const editor = getBedIndexEditor();
+  const task = summaryLocation
+    ? editor?.querySelector(`.tag-token[data-token-id="${cssEscape(summaryLocation)}"]`)?.closest("div, p")
+    : editor?.children[parseOptionalIndex(sourceIndex)];
+  if (!task || task === editor) return;
+  // Resolve the section from its task, even if a bed number occurs twice.
+  let heading = bedLabel ? task : null;
+  while (heading && !heading.querySelector('.tag-token[data-tag="bed"]')) {
+    heading = heading.previousElementSibling;
+  }
+  const target = heading || task;
+  requestAnimationFrame(() => {
+    if (!target.isConnected) return;
+    const top = Math.max(refs.topControlStack.getBoundingClientRect().bottom,
+      refs.editorRoot.querySelector(".quick-tags")?.getBoundingClientRect().bottom || 0);
+    window.scrollBy({ top: target.getBoundingClientRect().top - top - 12, behavior: "instant" });
+    // At the bottom of a short note the heading cannot reach the reading line.
+    const rail = refs.editorRoot.querySelector(".bed-index-rail");
+    const index = getBedIndexLabels(rail).indexOf(bedLabel);
+    if (heading && index >= 0) {
+      setBedIndexActiveState(rail, index);
+      rail.dataset.scrubScrollY = String(window.scrollY);
+      syncBedIndexHeader(rail);
+    }
+    if (!prefersReducedMotion()) {
+      target.animate([{ backgroundColor: "rgba(255, 229, 119, 0.55)" }, { backgroundColor: "transparent" }], 1400);
+    }
+  });
+}
+
 function renderTimelineItem(item) {
   const { ward, note, entry } = item;
   const reminderText = getReminderEditorText(entry);
   const typeLabel = getReminderTypeLabel(entry.reminderType);
   const reminderTimeLabel = entry.reminderTime ? formatReminderTimeLabel(entry.reminderTime) : "";
-  const metadata = [
-    ward.name,
-    entry.bedTag ? `Bed ${entry.bedTag.toUpperCase()}` : "",
-    typeLabel
-  ].filter(Boolean);
+  const bedLabel = entry.bedTag?.toUpperCase() || "";
+  const location = [ward.name, bedLabel && `Bed ${bedLabel}`].filter(Boolean);
   const metadataMarkup = [
-    ...metadata.map((label) => `<span>${escapeHtml(label)}</span>`),
+    `<button type="button" class="reminder-location"
+      data-summary-location="${escapeAttribute(item.tokenId)}" data-source-index="${item.sourceLineIndex}"
+      data-ward-id="${escapeAttribute(ward.id)}" data-note-id="${escapeAttribute(note.id)}"
+      data-bed-label="${escapeAttribute(bedLabel)}"
+      aria-label="Open ${escapeAttribute(location.join(", "))} in Notes"
+    >${location.map(label => `<span>${escapeHtml(label)}</span>`).join("")}</button>`,
+    typeLabel ? `<span>${escapeHtml(typeLabel)}</span>` : "",
     reminderTimeLabel ? `<span class="reminder-meta-time" aria-label="Reminder time ${escapeAttribute(reminderTimeLabel)}">${escapeHtml(reminderTimeLabel)}</span>` : ""
   ].filter(Boolean).join("");
 

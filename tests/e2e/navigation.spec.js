@@ -42,6 +42,77 @@ for (const [name, profile] of [
       await page.locator('[data-current-bed]').selectOption('3');
       await expect.poll(() => page.locator('[data-line-id="bed-3"]').evaluate(el => Math.round(el.getBoundingClientRect().top))).toBeLessThan(650);
     });
+    async function seedSummary(page, archive = false) {
+      await page.evaluate(archive => {
+        const bed = id => `<div data-line-id="${id}"><span class="tag-token tag-bed" data-tag="bed" data-token-id="tag-${id}" data-editing="false" contenteditable="false">Bed 4</span></div>`;
+        const lines = Array.from({ length: 32 }, (_, i) => `<div>Practice line ${i}</div>`).join('');
+        setNoteDocumentHtml(getCurrentNote(), bed('other-ward-bed'));
+        const ward = { ...getCurrentWard(), id: 'other', name: 'y4 (48)', notes: [createNote('First', ''), createNote('Second', '')] };
+        setNoteDocumentHtml(ward.notes[0], bed('other-note-bed'));
+        setNoteDocumentHtml(ward.notes[1], `<div>${renderTodoTokenHtml('unassigned')} Ward task</div>` +
+          bed('old-bed') + lines + bed('target-bed') +
+          `<div data-line-id="task">${renderTodoTokenHtml('consult')} New consult</div>` +
+          '<div><span class="tag-token tag-time" data-tag="time" data-token-id="timer">12.00</span> Review sample</div>' + lines);
+        state.wards.push(ward);
+        state.timelineScope = 'all';
+        state.summaryTab = 'todo';
+        if (archive) {
+          const record = createArchiveRecord('shift', 'Practice archive', state);
+          appState.archives.push(record);
+          uiState.archiveOpen = true;
+          inspectArchive(record.id);
+        } else render();
+      }, archive);
+      await page.locator('#timeline-tab-btn').click();
+    }
+    test('Summary ward and bed both open the exact patient section without completing the task', async ({page}, info) => {
+      await seedSummary(page);
+      const location = page.getByRole('button', { name: 'Open y4 (48), Bed 4 in Notes' });
+      const editor = page.locator('#notepad-editor');
+      await expect(location).toBeVisible();
+      expect(await page.locator('.summary-count').evaluate(el =>
+        el.getBoundingClientRect().right <= el.closest('.timeline-panel').getBoundingClientRect().right
+      )).toBe(true);
+      await page.screenshot({ path: info.outputPath('summary-location.png'), scale: 'css' });
+      for (const label of ['y4 (48)', 'Bed 4']) {
+        const target = location.getByText(label, { exact: true });
+        if (name === 'Desktop') await target.click();
+        else await target.tap();
+        await expect(editor).toBeVisible();
+        await expect(editor).toHaveAttribute('data-ward-id', 'other');
+        await expect(page.locator('[data-current-bed]')).toHaveValue('4');
+        await expect.poll(() => editor.locator('[data-line-id="target-bed"]').evaluate(el => {
+          const top = Math.max(document.querySelector('.top-control-stack').getBoundingClientRect().bottom,
+            document.querySelector('.quick-tags').getBoundingClientRect().bottom);
+          return el.getBoundingClientRect().top - top;
+        })).toBeGreaterThanOrEqual(0);
+        await expect(editor.locator('[data-line-id="task"]')).toBeInViewport();
+        if (name !== 'Desktop') await expect(editor).not.toBeFocused();
+        await page.screenshot({ path: info.outputPath('summary-destination.png'), scale: 'css' });
+        await page.locator('#timeline-tab-btn').click();
+        await expect(page.locator('input[data-token-id="consult"]')).not.toBeChecked();
+      }
+      await page.locator('[data-summary-tab="reminders"]').click();
+      await location.press('Enter');
+      await expect(editor.locator('[data-line-id="target-bed"]')).toBeInViewport();
+    });
+    test('Summary editing, checking off and opening a task without a bed remain separate', async ({page}) => {
+      await seedSummary(page);
+      const row = page.locator('.reminder-row').filter({ hasText: 'y4 (48)' }).filter({ has: page.locator('input[data-token-id="unassigned"]') });
+      await row.locator('textarea').fill('Edited practice task');
+      await row.locator('input').check();
+      await expect(row.locator('input')).toBeChecked();
+      await row.getByRole('button', { name: 'Open y4 (48) in Notes' }).click();
+      await expect(page.locator('#notepad-editor')).toContainText('Edited practice task');
+      await expect(page.locator('#notepad-editor [data-token-id="unassigned"]')).toBeInViewport();
+    });
+    test('archived Summary opens the original read-only bed without switching live wards', async ({page}) => {
+      await seedSummary(page, true);
+      await page.getByRole('button', { name: 'Open y4 (48), Bed 4 in Notes' }).click();
+      await expect(page.locator('#archived-notepad-view')).toHaveAttribute('aria-readonly', 'true');
+      await expect(page.locator('#archived-notepad-view [data-line-id="target-bed"]')).toBeInViewport();
+      expect(await page.evaluate(() => state.selectedWardId)).not.toBe('other');
+    });
     test('Find in ward defaults to the current ward and can expand to all wards', async ({page}) => {
       await page.evaluate(() => {
         const note=getCurrentNote(); setNoteDocumentHtml(note,'<div data-line-id="local">needle local result</div>');

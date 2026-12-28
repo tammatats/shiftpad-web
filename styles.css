@@ -3345,7 +3345,7 @@ select:focus {
 .summary-count {
   color: var(--muted);
   font-size: 0.9rem;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .summary-scope-actions {
@@ -3466,7 +3466,7 @@ select:focus {
   color: rgba(118, 103, 88, 0.72);
 }
 
-.reminder-row.is-done .reminder-meta span:not(.reminder-meta-time) {
+.reminder-row.is-done .reminder-meta > span:not(.reminder-meta-time) {
   text-decoration: line-through;
   text-decoration-thickness: 1.5px;
   text-decoration-color: rgba(118, 103, 88, 0.42);
@@ -3525,7 +3525,33 @@ select:focus {
   line-height: 1.25;
 }
 
-.reminder-meta span + span::before {
+.reminder-location {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-deep);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.reminder-location span {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: rgba(176, 81, 48, 0.38);
+}
+
+.reminder-location:is(:hover, :focus-visible, :active) span {
+  text-decoration-color: currentColor;
+}
+
+.reminder-meta > span::before,
+.reminder-location span + span::before {
   content: "";
   display: inline-block;
   width: 3px;
@@ -4235,6 +4261,7 @@ select:focus {
 
   .summary-controls-row {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
   }
 
@@ -4252,11 +4279,15 @@ select:focus {
 
   .summary-scope-actions {
     width: 100%;
+    flex-wrap: wrap;
     justify-content: space-between;
     gap: 8px;
   }
 
   .summary-scope-btn {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
     min-height: 34px;
     padding: 7px 10px;
   }
